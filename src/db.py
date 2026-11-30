@@ -2725,10 +2725,11 @@ def at_record_exit_fill_check(pos_id: int, client_order_id: str, now: float, rec
 
 
 def at_exit_receipts_for_user(user_id: int, since_ts: float) -> list:
+    """Include protected closures even before their entry fill is verified."""
     with _conn() as c:
         return [dict(row) for row in c.execute("""
-            SELECT inst_id, exit_receipt_json FROM autotrade_positions
-            WHERE user_id = ? AND status = 'CLOSED' AND closed_at >= ? AND entry_last_fill_ms IS NOT NULL
+            SELECT inst_id, entry_last_fill_ms, exit_receipt_json FROM autotrade_positions
+            WHERE user_id = ? AND status = 'CLOSED' AND closed_at >= ?
               AND client_order_id != '' AND sl_algo_id != ''
         """, (user_id, since_ts)).fetchall()]
 

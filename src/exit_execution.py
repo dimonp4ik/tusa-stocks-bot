@@ -146,10 +146,12 @@ def cash_status(user_id, now):
     rows = db.at_exit_receipts_for_user(user_id, now - LOOKBACK_SECONDS)
     if not rows:
         return ''
+    pending_entries = sum(row['entry_last_fill_ms'] is None for row in rows)
+    entry_note = f' · входов ждут сверки {pending_entries}' if pending_entries else ''
     verified = [(row['inst_id'], json.loads(row['exit_receipt_json']))
                 for row in rows if row['exit_receipt_json'] is not None]
     if not verified:
-        return f'OKX за 72 ч · сверено 0 из {len(rows)} закрытий.\n'
+        return f'OKX за 72 ч · сверено 0 из {len(rows)} закрытий{entry_note}.\n'
     with_fees = [row['pnl_after_fees_usdc'] for _, row in verified if 'pnl_after_fees_usdc' in row]
     pnl_line = ''
     if len(with_fees) < len(verified):
@@ -163,7 +165,7 @@ def cash_status(user_id, now):
     last_symbol = instrument.split('-')[0]
     runner_price = last["runner_exit_px"]
     runner_line = f" · выход остатка {runner_price:.8g}" if last["tp1_contracts"] > 0 and runner_price else ""
-    return (f'OKX за 72 ч · сверено {len(verified)} из {len(rows)} закрытий · TP1 исполнен в {partial}.\n'
+    return (f'OKX за 72 ч · сверено {len(verified)} из {len(rows)} закрытий{entry_note} · TP1 исполнен в {partial}.\n'
             f'{pnl_line}'
             f'Последняя сверка · {last_symbol} · TP1 {last["tp1_contracts"]:g} '
             f'из {last["contracts"]:g} контр. · средний выход {last["exit_px"]:.8g}{runner_line}.\n')

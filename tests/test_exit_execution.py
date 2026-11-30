@@ -152,3 +152,20 @@ def test_worker_backfills_a_closed_position_once_and_reports_only_to_its_owner(t
     assert 'После торговых комиссий, до фандинга (1 из 1 закрытий)' in status
     assert '-1.30 USDC' in status
     assert not db.at_record_exit_fill_check(pos, 'entry1', now, None)
+
+
+def test_protected_close_counts_before_entry_receipt_but_unsent_intent_does_not(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, 'DB_PATH', str(tmp_path / 'positions.sqlite3'))
+    db.init_db()
+    db.at_add_allowed(7, 1)
+    sig = db.log_signal(dict(symbol='TEST', direction='LONG', current_price=100.), 101., 102., 99.)
+    pos = db.at_create_entry_intent(sig, 7, 'TEST-X', 'LONG', 3., 100., 4., 99., 'entry1')
+    assert db.at_activate_entry_intent(pos, 3., 100., 4., 'main', 99., entry_filled_sz=3.)
+    db.at_close_position(pos, 'EXCHANGE_FLAT')
+    unsent = db.at_create_entry_intent(sig, 7, 'OTHER-X', 'LONG', 3., 100., 4., 99., 'entry2')
+    assert unsent and db.at_release_unsent_entry(unsent)
+
+    now = time.time()
+    assert db.at_exit_fill_checks(now) == []
+    assert 'сверено 0 из 1 закрытий · входов ждут сверки 1' in audit.cash_status(7, now)
+    assert audit.cash_status(8, now) == ''
