@@ -25,6 +25,7 @@ ET = ZoneInfo("America/New_York")
 SESSION_OPEN = dtime(9, 30)
 SESSION_CLOSE = dtime(16, 0)
 HALF_DAY_CLOSE = dtime(13, 0)
+PREMARKET_OPEN = dtime(4, 0)
 
 # Intraday phases (classic intraday regimes — used as session labels in filters)
 #   OPEN   09:30–11:00  high volume/volatility, gap plays
@@ -152,6 +153,22 @@ def is_market_open(dt=None) -> bool:
     if not _is_trading_day(d):
         return False
     return SESSION_OPEN <= now.time() < _close_time_for(d)
+
+
+def xperp_underlying_phase(dt: datetime) -> str:
+    """Classify an X-Perp fill by the underlying NYSE/Nasdaq session."""
+    local = dt.astimezone(ET)
+    day, clock = local.date(), local.time()
+    if not _is_trading_day(day):
+        return "weekend" if day.weekday() >= 5 else "holiday"
+    if clock < SESSION_OPEN:
+        return "weekday_overnight" if clock < PREMARKET_OPEN else "premarket"
+    close = _close_time_for(day)
+    if clock < close:
+        return "regular"
+    if close == HALF_DAY_CLOSE:
+        return "after_early_close"
+    return "friday_postmarket" if day.weekday() == 4 else "weekday_postmarket"
 
 
 def session_phase(dt=None) -> str:

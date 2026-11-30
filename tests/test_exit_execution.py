@@ -128,6 +128,7 @@ def test_worker_backfills_a_closed_position_once_and_reports_only_to_its_owner(t
     assert '-1.00 USDC' in audit.cash_status(7, now)
     assert audit.cash_status(8, now) == ''
     assert 'exit receipt verified' in caplog.text
+    assert 'entry_session=' in caplog.text
     assert 'entry1' not in caplog.text and '-1.00' not in caplog.text
 
     with db._conn() as conn:

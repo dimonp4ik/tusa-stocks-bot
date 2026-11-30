@@ -4,10 +4,12 @@ import json
 import logging
 import math
 import time
+from datetime import datetime, timezone
 
 from src import db
 from src import okx_trader as okx
 from src.entry_execution import confirmed_last_fill_ms
+from src.market_hours import xperp_underlying_phase
 
 
 log = logging.getLogger(__name__)
@@ -130,10 +132,12 @@ def audit_exit_fills():
                 after_fees = receipt.get('pnl_after_fees_usdc')
                 net_outcome = ('pending' if after_fees is None else
                                'positive' if after_fees > 0 else 'negative' if after_fees < 0 else 'flat')
+                entry_at = datetime.fromtimestamp(position['entry_last_fill_ms']/1000, timezone.utc)
                 log.info('exit receipt verified signal=%s inst=%s broker_pnl=%s signal_status=%s '
-                         'tp1_filled=%s position=%s after_fees=%s', position['signal_id'], position['inst_id'],
+                         'tp1_filled=%s position=%s after_fees=%s entry_session=%s',
+                         position['signal_id'], position['inst_id'],
                          outcome, position['signal_status'], receipt['tp1_contracts'] > 0,
-                         position['id'], net_outcome)
+                         position['id'], net_outcome, xperp_underlying_phase(entry_at))
         except (ValueError, TypeError, KeyError, ArithmeticError, OSError) as exc:
             log.warning('Exit fill verification deferred (%s)', type(exc).__name__)
 
