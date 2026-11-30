@@ -1150,6 +1150,10 @@ def _row_unit_r(row) -> float:
     return float(rr) if rr is not None else _status_r(row["status"])
 
 
+def _round_trip_signal_cost_rate() -> float:
+    return 2.0 * (float(BACKTEST_FEE_RATE) + float(BACKTEST_SLIPPAGE_RATE))
+
+
 def _row_net_r(row):
     """Estimated net signal R; unknown execution geometry is not a winning trade."""
     try:
@@ -1157,7 +1161,7 @@ def _row_net_r(row):
         risk = abs(entry-sl)
         if not math.isfinite(entry) or not math.isfinite(risk) or entry <= 0 or risk <= 0:
             return None
-        cost = 2 * (float(BACKTEST_FEE_RATE)+float(BACKTEST_SLIPPAGE_RATE))*entry/risk
+        cost = _round_trip_signal_cost_rate()*entry/risk
         return _row_r(row)-cost*_size_of(row)
     except (KeyError, TypeError, ValueError):
         return None
@@ -1258,7 +1262,7 @@ def get_stats(days: int = 7, since_ts: float = None,
     # Cost in R is round-trip cost over the stop distance in price, which is why
     # it is computed per trade rather than as one average: a trade with a 1%
     # stop pays twice the R of one with a 2% stop.
-    _rt = 2.0 * (float(BACKTEST_FEE_RATE) + float(BACKTEST_SLIPPAGE_RATE))
+    _rt = _round_trip_signal_cost_rate()
     _cost_r = 0.0
     _cost_n = 0
     for r in rows:
@@ -2214,8 +2218,8 @@ def get_route_live_readiness(source: str, window: int = 20,
     Only exchange order creation is withheld here. A fresh database is
     deliberately not considered evidence: at least ``window`` resolved rows
     from the exact production source are required. Missing outcomes are not
-    inferred from statuses. R and the modeled price-weighted result must both
-    be positive; neither is a private account-PnL reconstruction.
+    inferred from statuses. R and the price-weighted return must both clear
+    the modeled round-trip costs used in the signal report.
     """
     window = max(1, int(window))
     placeholders = ",".join("?" for _ in FINAL_STATUSES)
@@ -2230,7 +2234,12 @@ def get_route_live_readiness(source: str, window: int = 20,
             query, (str(source), *FINAL_STATUSES, time_mod.time(), window)).fetchall()
     values = []
     price_values = []
+    net_values = []
+    net_price_values = []
     missing_geometry = 0
+    cost_rate = _round_trip_signal_cost_rate()
+    valid_cost_model = all(math.isfinite(v) and v >= 0
+                           for v in (BACKTEST_FEE_RATE, BACKTEST_SLIPPAGE_RATE, cost_rate))
     for row in rows:
         # A winning status is not a measured outcome. Never bootstrap LIVE
         # readiness with the generic display fallback for missing realized R.
@@ -2248,24 +2257,36 @@ def get_route_live_readiness(source: str, window: int = 20,
                     or direction not in ('LONG', 'SHORT')
                     or (stop >= entry if direction == 'LONG' else stop <= entry)):
                 raise ValueError('invalid original stop geometry')
-            weighted = rr * (abs(entry - stop) / entry)
+            risk_fraction = abs(entry - stop) / entry
+            weighted = rr * risk_fraction
             if not math.isfinite(weighted):
                 raise ValueError('nonfinite modeled price return')
             price_values.append(weighted)
+            if valid_cost_model and risk_fraction > 0:
+                net_r, net_price = rr - cost_rate / risk_fraction, weighted - cost_rate
+                if math.isfinite(net_r) and math.isfinite(net_price):
+                    net_values.append(net_r)
+                    net_price_values.append(net_price)
         except (TypeError, ValueError):
             missing_geometry += 1
     total_r = float(math.fsum(values))
     total_price_return = float(math.fsum(price_values))
     resolved = len(values)
     missing_outcomes = len(rows) - resolved
+    cost_coverage = valid_cost_model and len(net_values) == resolved
+    total_net_r = math.fsum(net_values) if cost_coverage else None
+    total_net_price_return = math.fsum(net_price_values) if cost_coverage else None
     ready = (len(rows) >= window and missing_outcomes == 0 and missing_geometry == 0
-             and total_r > float(min_total_r) + 1e-10 and total_price_return > 1e-12)
+             and cost_coverage and total_net_r > float(min_total_r) + 1e-10
+             and total_net_price_return > 1e-12)
     return {
         "ready": ready,
         "resolved": resolved,
         "window": window,
         "total_r": total_r,
         "total_price_return": total_price_return,
+        "total_net_r": total_net_r,
+        "total_net_price_return": total_net_price_return,
         "observed": len(rows),
         "missing_outcomes": missing_outcomes,
         "missing_geometry": missing_geometry,

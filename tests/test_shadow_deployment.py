@@ -51,7 +51,8 @@ class ShadowDeploymentTests(unittest.TestCase):
         self.assertIn("реальные входы не открываются", text)
 
     def test_positive_forward_results_do_not_hide_active_entry_pauses(self):
-        positive = dict(ready=True, total_r=5.81, resolved=20, wins=10, losses=10, flat=0)
+        positive = dict(ready=True, total_r=8.21, total_net_r=5.81,
+                        resolved=20, wins=10, losses=10, flat=0)
         now = main.datetime(2026, 11, 22, 9, 30, tzinfo=main.timezone.utc).timestamp()
         variants = (
             (True, False, "23.11 00:00 UTC"),
@@ -70,7 +71,7 @@ class ShadowDeploymentTests(unittest.TestCase):
                     text = main._execution_state_text()
                     self.assertIn("ПАУЗА НОВЫХ ВХОДОВ", text)
                     self.assertIn(expected, text)
-                    self.assertIn("+5.81R/20", text)
+                    self.assertIn("+5.81R после расчётных затрат · 20 исходов", text)
                     self.assertNotIn("LIVE:", text)
                     if premarket:
                         self.assertIn("00:00 по Нью-Йорку", text)

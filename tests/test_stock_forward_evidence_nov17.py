@@ -75,6 +75,34 @@ def test_complete_fixed_risk_positive_window_remains_ready(database):
     health=db.get_route_live_readiness(SOURCE)
     assert health['ready'] and health['resolved']==20
     assert health['total_price_return']==pytest.approx(.2)
+    assert health['total_net_r']==pytest.approx(17.6)
+    assert health['total_net_price_return']==pytest.approx(.176)
+
+
+def test_paper_gross_profit_below_round_trip_cost_cannot_enable_live(database):
+    for i in range(20):
+        insert(database,.11,closed=i+1)
+    health=db.get_route_live_readiness(SOURCE)
+    assert health['total_r']==pytest.approx(2.2)
+    assert health['total_net_r']==pytest.approx(-.2)
+    assert health['total_net_price_return']==pytest.approx(-.002)
+    assert not health['ready']
+    with (patch.object(autotrader,'AUTOTRADE_ENABLED',True),
+          patch.object(autotrader,'at_get_active_traders') as traders):
+        autotrader.open_positions_for_signal(dict(id=1,source=SOURCE,autotrade_eligible=1))
+    traders.assert_not_called()
+    with (patch.object(main,'DEPLOYMENT_MODE','live'),patch.object(main,'AUTOTRADE_ENABLED',True)):
+        assert '-0.20R после расчётных затрат' in main._execution_state_text()
+
+
+def test_net_forward_metrics_weight_each_trade_by_its_stop_distance(database):
+    for i in range(20):
+        insert(database,.11 if i<10 else .20,stop=99. if i<10 else 99.5,closed=i+1)
+    health=db.get_route_live_readiness(SOURCE)
+    assert health['total_r']==pytest.approx(3.1)
+    assert health['total_net_r']==pytest.approx(-.5)
+    assert health['total_net_price_return']==pytest.approx(-.003)
+    assert not health['ready']
 
 
 def test_floating_point_residue_is_not_a_profitable_window(database):

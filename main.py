@@ -161,11 +161,14 @@ def _execution_state_text() -> str:
         return "PAPER: биржевые ордера выключены"
     health = _stock_forward_health()
     breakdown = (
-        f" · W/L/BE {health['wins']}/{health['losses']}/{health['flat']}"
+        f" · W/L/BE до затрат {health['wins']}/{health['losses']}/{health['flat']}"
         if "wins" in health else ""
     )
+    net_r = health.get("total_net_r")
+    summary = (f"{net_r:+.2f}R после расчётных затрат" if net_r is not None
+               else f"{health['total_r']:+.2f}R до затрат")
     if health["ready"]:
-        forward = f"forward {health['total_r']:+.2f}R/{health['resolved']}{breakdown}"
+        forward = f"PAPER {summary} · {health['resolved']} исходов{breakdown}"
         if NATIVE_XPERP_SHADOW_ENABLED:
             now = time.time()
             try:
@@ -188,9 +191,14 @@ def _execution_state_text() -> str:
                     f"некорректных уровней входа/стопа {health.get('missing_geometry', 0)}")
     elif health['total_r'] > STOCK_LIVE_FORWARD_MIN_TOTAL_R and health.get('total_price_return', 1.) <= 1e-12:
         evidence = " · положительные R не подтверждены ценовым результатом модели"
+    elif net_r is not None and health["resolved"] >= health["window"] and (
+        net_r <= STOCK_LIVE_FORWARD_MIN_TOTAL_R + 1e-10
+        or health.get("total_net_price_return", 1.) <= 1e-12
+    ):
+        evidence = " · результат после затрат ниже порога допуска"
     return ("ЗАЩИТНАЯ ПАУЗА: сигналы считаются в PAPER, реальные входы "
-            f"не открываются · forward {health['total_r']:+.2f}R/"
-            f"{health['resolved']} из {health['window']} требуемых{breakdown}{evidence}")
+            f"не открываются · PAPER {summary} · "
+            f"{health['resolved']} из {health['window']} требуемых исходов{breakdown}{evidence}")
 
 
 def _moderator_may(data: str) -> bool:
