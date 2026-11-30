@@ -207,7 +207,9 @@ class ShadowDeploymentTests(unittest.TestCase):
         analysis = {
             "symbol": "AAPLUSDT", "direction": "SHORT",
             "source": "stock_xperp_native_shadow", "_shadow_only": False,
-            "_decision_context": {"backing_level": 105.25},
+            "_decision_context": {"backing_level": 105.25, "active_peer_count": 15,
+                                  "active_peer_aligned_count": 40, "active_peer_z": 1.9,
+                                  "own_recent_traded_bars": 2},
         }
         persisted = {"id": 71, "symbol": "AAPLUSDT",
                      "direction": "SHORT", "autotrade_eligible": 1}
@@ -222,11 +224,13 @@ class ShadowDeploymentTests(unittest.TestCase):
              patch.object(main, "mark_setup_sent"), \
              patch.object(main, "link_setup_to_signal"), \
              patch.object(main, "_cache_signal"), \
-             patch.object(main.autotrader, "open_positions_for_signal") as open_live:
+             patch.object(main.autotrader, "open_positions_for_signal") as open_live, \
+             self.assertLogs(main.log, level="INFO") as logs:
             self.assertEqual(
                 main._publish_stock_venue_candidates([(analysis, 7)]), 1)
 
         open_live.assert_called_once_with(dict(persisted, _native_backing_level=105.25))
+        self.assertIn("would_skip=True", logs.output[-1])
 
     def test_shadow_candidate_never_reaches_autotrader(self):
         analysis = {

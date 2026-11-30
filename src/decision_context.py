@@ -11,7 +11,8 @@ NUMERIC=frozenset('signal_bar_ts entry entry_time entry_reference_price entry_dr
     'btc_z20 btc_atr_pct btc_slow_long_atr btc_return96_atr btc_eff96 '
     'signal_open signal_high signal_low signal_close signal_volume '
     'reference_observed_at reference_bar_ts reference_volume reference_high reference_low reference_close '
-    'market_observed_at market_reference_price'.split())
+    'market_observed_at market_reference_price active_peer_count active_peer_aligned_count '
+    'own_recent_traded_bars active_peer_z'.split())
 LABELS=frozenset('module family direction btc_regime utc_session reference_sample_kind market_sample_kind'.split())
 
 

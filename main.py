@@ -63,6 +63,7 @@ from src.stock_xperp_native_shadow import (
     new_york_calendar_day,
 )
 from src.earnings_calendar import is_earnings_blackout
+from src.stock_active_peers import active_peer_evidence
 from src.telegram_notifier import (
     send_signal, send_status, send_signal_update, send_morning_digest, send_weekly_digest,
     send_daily_prayer, send_commandments, send_evening_prayer, send_evening_ritual,
@@ -4340,6 +4341,17 @@ def _publish_stock_venue_candidates(
         signal_id = analysis.get("_signal_id")
         if signal_id:
             link_setup_to_signal(setup_id, signal_id)
+            if native:
+                context = analysis.get("_decision_context") or {}
+                peers = context.get("active_peer_count")
+                aligned = context.get("active_peer_aligned_count")
+                z = context.get("active_peer_z")
+                if peers is not None and aligned is not None:
+                    log.info("stock active peer audit signal=%s symbol=%s active=%s aligned=%s "
+                             "own_active_bars=%s active_z=%s would_skip=%s",
+                             signal_id, analysis["symbol"], peers, aligned,
+                             context.get("own_recent_traded_bars"), z,
+                             peers*2 <= aligned and z < 2 if z is not None else "unknown")
             if not analysis.get("_shadow_only", True):
                 signal = get_signal_by_id(signal_id)
                 if signal is None:
@@ -4491,6 +4503,8 @@ def _run_native_xperp_shadow_scan() -> None:
     strategy_audit = {}
     setups = native_shadow_setups(
         fetched, now=now, diagnostics=strategy_audit)
+    signal_bar_ts = strategy_audit.get("signal_time")
+    peer_evidence = active_peer_evidence(fetched, signal_bar_ts) if setups and signal_bar_ts is not None else {}
     strategy_audit["timing"] = {
         "load_seconds": round(fetch_finished - scan_started, 3),
         "setup_seconds": round(time.monotonic() - fetch_finished, 3),
@@ -4534,6 +4548,7 @@ def _run_native_xperp_shadow_scan() -> None:
     }
     for setup in setups:
         symbol = setup["symbol"]
+        setup.update(peer_evidence.get(symbol, {}))
         if symbol in active:
             portfolio_rejects["already_open"] += 1
             continue
