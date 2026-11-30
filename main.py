@@ -4397,9 +4397,23 @@ def _record_candidate_decision_books(
 
 def _persist_native_scan_audit(payload: dict) -> None:
     """Keep the latest scan explainable after a worker restart or quiet week."""
+    strategy = payload.get("strategy") or {}
+    log.info("Native X-Perp scan funnel %s", json.dumps({
+        "entry_bar": strategy.get("entry_time"),
+        "result": payload["result"],
+        "strategy_result": strategy.get("result"),
+        "fetched": payload.get("fetched"),
+        "targets": payload.get("targets"),
+        "raw_setups": payload.get("raw_setups"),
+        "strategy_rejects": strategy.get("rejected", {}),
+        "portfolio_rejects": payload.get("portfolio_rejects", {}),
+        "publish_candidates": payload.get("publish_candidates"),
+        "publication_rejects": payload.get("publish_rejects", {}),
+        "published": payload.get("published"),
+    }, separators=(",", ":")))
     try:
         set_bot_state("native_scan_audit", json.dumps(payload, ensure_ascii=False))
-        timing = (payload.get("strategy") or {}).get("timing") or {}
+        timing = strategy.get("timing") or {}
         if {"load_seconds", "setup_seconds", "setup_ready_at"} <= timing.keys():
             set_bot_state("native_scan_last_timing", json.dumps(timing))
     except Exception as exc:
