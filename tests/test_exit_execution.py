@@ -48,6 +48,32 @@ def test_protective_receipt_uses_confirmed_partial_and_full_runner(direction):
     assert receipt['tp1_exit_px'] == 101 and receipt['runner_exit_px'] == 99
     assert receipt['exit_px'] == pytest.approx(99 + 2/3)
     assert receipt['pnl_usdc'] == -1
+    assert 'pnl_after_fees_usdc' not in receipt
+
+
+def test_fee_totals_include_entry_partial_runner_and_rebate():
+    now = 1795583400.
+    broker, children = broker_at(now)
+    broker.get_order_by_client_id.return_value[1].update(fee='-0.15', feeCcy='USDC')
+    children['92']['fee'] = '-0.1'
+    children['93']['fee'] = '0.01'
+    receipt = audit.get_exit_receipt(position(now), {}, broker, now)
+    assert receipt['trading_fee_usdc'] == pytest.approx(-.24)
+    assert receipt['pnl_after_fees_usdc'] == pytest.approx(-1.24)
+
+
+@pytest.mark.parametrize('override', [{'fee': 'NaN'}, {'fee': True}, {'feeCcy': 'USDT'}, {'fee': ''}])
+def test_incomplete_entry_fee_retains_verified_gross_receipt(override):
+    now = 1795583400.
+    broker, children = broker_at(now)
+    entry = broker.get_order_by_client_id.return_value[1]
+    entry.update(fee='-0.15', feeCcy='USDC')
+    entry.update(override)
+    children['92']['fee'] = '-0.1'
+    children['93']['fee'] = '-0.05'
+    receipt = audit.get_exit_receipt(position(now), {}, broker, now)
+    assert receipt['pnl_usdc'] == -1
+    assert 'pnl_after_fees_usdc' not in receipt
 
 
 @pytest.mark.parametrize('override', [
@@ -103,3 +129,25 @@ def test_worker_backfills_a_closed_position_once_and_reports_only_to_its_owner(t
     assert audit.cash_status(8, now) == ''
     assert 'exit receipt verified' in caplog.text
     assert 'entry1' not in caplog.text and '-1.00' not in caplog.text
+
+    with db._conn() as conn:
+        conn.execute('UPDATE autotrade_positions SET exit_receipt_checked_at=? WHERE id=?', (now-181, pos))
+    # A temporary broker failure during the backfill retains the gross receipt.
+    with (patch.object(audit, 'okx', broker),
+          patch('src.autotrader._creds_of', return_value={'opaque': 'connection'})):
+        children['92']['pnl'] = ''
+        audit.audit_exit_fills()
+        assert '-1.00 USDC' in audit.cash_status(7, now)
+        with db._conn() as conn:
+            conn.execute('UPDATE autotrade_positions SET exit_receipt_checked_at=? WHERE id=?', (now-181, pos))
+        children['92'].update(pnl=prior, fee='-0.1')
+        children['93']['fee'] = '-0.05'
+        broker.get_order_by_client_id.return_value[1].update(fee='-0.15', feeCcy='USDC')
+        audit.audit_exit_fills()
+        audit.audit_exit_fills()
+    assert broker.get_order_by_client_id.call_count == 4
+    assert db.at_exit_fill_checks(now + 181) == []
+    status = audit.cash_status(7, now)
+    assert 'После торговых комиссий, до фандинга (1 из 1 закрытий)' in status
+    assert '-1.30 USDC' in status
+    assert not db.at_record_exit_fill_check(pos, 'entry1', now, None)

@@ -23,6 +23,13 @@ def finite_number(value):
     return number if math.isfinite(number) else None
 
 
+def order_fee_usdc(order):
+    if order.get('feeCcy') != 'USDC' or isinstance(order.get('fee'), bool):
+        return None
+    # OKX records a charge as negative and a rebate as positive.
+    return finite_number(order.get('fee'))
+
+
 def protective_order_fill(order, position, order_id, *, entry_ms, latest_ms):
     close_side = 'sell' if position['direction'] == 'LONG' else 'buy'
     if (not isinstance(order, dict) or order.get('ordId') != order_id
@@ -76,12 +83,15 @@ def get_exit_receipt(position, creds, broker, now):
 
     latest_ms = round(min(now, float(position['closed_at'])) * 1000) + 2000
     fills = {}
+    fees = [order_fee_usdc(entry)]
     for order_id in order_ids:
         ok, order = broker.get_order_by_exchange_id(creds, inst, order_id, **deadline)
         receipt = protective_order_fill(order, position, order_id, entry_ms=entry_ms, latest_ms=latest_ms) if ok else None
         if receipt is None:
             return None
         fills[order_id] = receipt
+        if receipt[0] > 0:
+            fees.append(order_fee_usdc(order))
     closed_size = math.fsum(receipt[0] for receipt in fills.values())
     tp1_size = math.fsum(fills[order_id][0] for order_id in tp1_ids)
     planned_tp1 = finite_number(position.get('tp1_sz'))
@@ -96,9 +106,13 @@ def get_exit_receipt(position, creds, broker, now):
                          if runner_size > 0 else None)
     tp1_exit_price = (math.fsum(fills[order_id][0] * fills[order_id][1] for order_id in tp1_ids) / tp1_size
                       if tp1_size > 0 else None)
-    return dict(entry_px=entry_price, exit_px=exit_price, contracts=closed_size,
-                tp1_contracts=tp1_size, tp1_exit_px=tp1_exit_price, runner_exit_px=runner_exit_price,
-                pnl_usdc=pnl, last_exit_ms=max(receipt[3] for receipt in fills.values()))
+    result = dict(entry_px=entry_price, exit_px=exit_price, contracts=closed_size,
+                  tp1_contracts=tp1_size, tp1_exit_px=tp1_exit_price, runner_exit_px=runner_exit_price,
+                  pnl_usdc=pnl, last_exit_ms=max(receipt[3] for receipt in fills.values()))
+    if all(fee is not None for fee in fees):
+        trading_fee = math.fsum(fees)
+        result.update(trading_fee_usdc=trading_fee, pnl_after_fees_usdc=math.fsum((pnl, trading_fee)))
+    return result
 
 
 def audit_exit_fills():
@@ -109,12 +123,17 @@ def audit_exit_fills():
             user = db.at_get(position['user_id'])
             creds = _creds_of(user) if user and user.get('allowed') else None
             receipt = get_exit_receipt(position, creds, okx, time.time()) if creds else None
-            if db.at_record_exit_fill_check(position['id'], position['client_order_id'], time.time(), receipt) and receipt:
+            saved = db.at_record_exit_fill_check(position['id'], position['client_order_id'], time.time(), receipt)
+            if saved and receipt and (position['pending_receipt'] or 'pnl_after_fees_usdc' in receipt):
                 pnl = receipt['pnl_usdc']
                 outcome = 'positive' if pnl > 0 else 'negative' if pnl < 0 else 'flat'
-                log.info('exit receipt verified signal=%s inst=%s broker_pnl=%s signal_status=%s tp1_filled=%s position=%s',
-                         position['signal_id'], position['inst_id'], outcome, position['signal_status'],
-                         receipt['tp1_contracts'] > 0, position['id'])
+                after_fees = receipt.get('pnl_after_fees_usdc')
+                net_outcome = ('pending' if after_fees is None else
+                               'positive' if after_fees > 0 else 'negative' if after_fees < 0 else 'flat')
+                log.info('exit receipt verified signal=%s inst=%s broker_pnl=%s signal_status=%s '
+                         'tp1_filled=%s position=%s after_fees=%s', position['signal_id'], position['inst_id'],
+                         outcome, position['signal_status'], receipt['tp1_contracts'] > 0,
+                         position['id'], net_outcome)
         except (ValueError, TypeError, KeyError, ArithmeticError, OSError) as exc:
             log.warning('Exit fill verification deferred (%s)', type(exc).__name__)
 
@@ -127,13 +146,20 @@ def cash_status(user_id, now):
                 for row in rows if row['exit_receipt_json'] is not None]
     if not verified:
         return f'OKX за 72 ч · сверено 0 из {len(rows)} закрытий.\n'
-    pnl = math.fsum(row['pnl_usdc'] for _, row in verified)
+    with_fees = [row['pnl_after_fees_usdc'] for _, row in verified if 'pnl_after_fees_usdc' in row]
+    pnl_line = ''
+    if len(with_fees) < len(verified):
+        gross = math.fsum(row['pnl_usdc'] for _, row in verified)
+        pnl_line = f'Результат сверенных сделок: *{gross:+.2f} USDC* до комиссий и фандинга.\n'
+    if with_fees:
+        pnl_line += (f'После торговых комиссий, до фандинга ({len(with_fees)} из {len(rows)} закрытий): '
+                     f'*{math.fsum(with_fees):+.2f} USDC*.\n')
     partial = sum(row['tp1_contracts'] > 0 for _, row in verified)
     instrument, last = max(verified, key=lambda item: item[1]['last_exit_ms'])
     last_symbol = instrument.split('-')[0]
     runner_price = last["runner_exit_px"]
     runner_line = f" · выход остатка {runner_price:.8g}" if last["tp1_contracts"] > 0 and runner_price else ""
     return (f'OKX за 72 ч · сверено {len(verified)} из {len(rows)} закрытий · TP1 исполнен в {partial}.\n'
-            f'Результат сверенных сделок: *{pnl:+.2f} USDC* до комиссий и фандинга.\n'
+            f'{pnl_line}'
             f'Последняя сверка · {last_symbol} · TP1 {last["tp1_contracts"]:g} '
             f'из {last["contracts"]:g} контр. · средний выход {last["exit_px"]:.8g}{runner_line}.\n')

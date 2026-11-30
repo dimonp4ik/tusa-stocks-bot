@@ -2676,25 +2676,31 @@ def at_exit_fill_checks(now: float) -> list:
         rows = c.execute("""
             SELECT p.id, p.user_id, p.signal_id, p.inst_id, p.direction, p.client_order_id,
                    p.entry_submit_started_at, p.entry_last_fill_ms, p.entry_filled_sz,
-                   p.closed_at, p.sl_algo_id, p.tp1_algo_id, p.tp1_sz, s.status AS signal_status
+                   p.closed_at, p.sl_algo_id, p.tp1_algo_id, p.tp1_sz, s.status AS signal_status,
+                   p.exit_receipt_json IS NULL AS pending_receipt
             FROM autotrade_positions p
             JOIN autotrade_users u ON u.user_id = p.user_id AND u.allowed = 1
             LEFT JOIN signals s ON s.id = p.signal_id
             WHERE p.status = 'CLOSED' AND p.closed_at >= ? AND p.entry_last_fill_ms IS NOT NULL
-              AND p.client_order_id != '' AND p.sl_algo_id != '' AND p.exit_receipt_json IS NULL
+              AND p.client_order_id != '' AND p.sl_algo_id != ''
+              AND (p.exit_receipt_json IS NULL OR json_extract(p.exit_receipt_json, '$.pnl_after_fees_usdc') IS NULL)
               AND (p.exit_receipt_checked_at IS NULL OR p.exit_receipt_checked_at <= ?)
-            ORDER BY p.exit_receipt_checked_at ASC, p.closed_at DESC LIMIT 2
+            ORDER BY pending_receipt DESC, p.exit_receipt_checked_at ASC, p.closed_at DESC LIMIT 2
         """, (now - 3 * 86400, now - 180)).fetchall()
         return [dict(row) for row in rows]
 
 
 def at_record_exit_fill_check(pos_id: int, client_order_id: str, now: float, receipt: dict | None) -> bool:
     payload = json.dumps(receipt, allow_nan=False) if receipt is not None else None
+    complete = receipt is not None and 'pnl_after_fees_usdc' in receipt
     with _conn() as c:
         return c.execute("""
-            UPDATE autotrade_positions SET exit_receipt_json = ?, exit_receipt_checked_at = ?
-            WHERE id = ? AND client_order_id = ? AND status = 'CLOSED' AND exit_receipt_json IS NULL
-        """, (payload, now, pos_id, client_order_id)).rowcount == 1
+            UPDATE autotrade_positions
+            SET exit_receipt_json = CASE WHEN exit_receipt_json IS NULL OR ? THEN ? ELSE exit_receipt_json END,
+                exit_receipt_checked_at = ?
+            WHERE id = ? AND client_order_id = ? AND status = 'CLOSED'
+              AND (exit_receipt_json IS NULL OR json_extract(exit_receipt_json, '$.pnl_after_fees_usdc') IS NULL)
+        """, (complete, payload, now, pos_id, client_order_id)).rowcount == 1
 
 
 def at_exit_receipts_for_user(user_id: int, since_ts: float) -> list:
