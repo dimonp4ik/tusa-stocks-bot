@@ -32,7 +32,7 @@ def order_fee_usdc(order):
     return finite_number(order.get('fee'))
 
 
-def protective_order_fill(order, position, order_id, *, entry_ms, latest_ms):
+def confirmed_close_fill(order, position, order_id, *, entry_ms, latest_ms):
     close_side = 'sell' if position['direction'] == 'LONG' else 'buy'
     if (not isinstance(order, dict) or order.get('ordId') != order_id
             or order.get('instId') != position['inst_id'] or order.get('side') != close_side
@@ -80,7 +80,7 @@ def get_exit_receipt(position, creds, broker, now):
     if runner_ids is None or tp1_ids is None or set(runner_ids) & set(tp1_ids):
         return None
     order_ids = runner_ids + tp1_ids
-    if not 0 < len(order_ids) <= 4 or entry.get('ordId') in order_ids:
+    if len(order_ids) > 4 or entry.get('ordId') in order_ids:
         return None
 
     latest_ms = round(min(now, float(position['closed_at'])) * 1000) + 2000
@@ -88,12 +88,30 @@ def get_exit_receipt(position, creds, broker, now):
     fees = [order_fee_usdc(entry)]
     for order_id in order_ids:
         ok, order = broker.get_order_by_exchange_id(creds, inst, order_id, **deadline)
-        receipt = protective_order_fill(order, position, order_id, entry_ms=entry_ms, latest_ms=latest_ms) if ok else None
+        receipt = confirmed_close_fill(order, position, order_id, entry_ms=entry_ms, latest_ms=latest_ms) if ok else None
         if receipt is None:
             return None
         fills[order_id] = receipt
         if receipt[0] > 0:
             fees.append(order_fee_usdc(order))
+    market_fills = {}
+    if not math.isclose(math.fsum(receipt[0] for receipt in fills.values()), entry_size, rel_tol=1e-9):
+        for close_id in position.get('market_close_client_ids', ()):
+            ok, order = broker.get_order_by_client_id(creds, inst, close_id, **deadline)
+            if not ok:
+                # The close request may have raced an OCO or been rejected before order creation.
+                continue
+            order_id = order.get('ordId') if isinstance(order, dict) else None
+            if (not order_id or order.get('clOrdId') != close_id or order_id == entry.get('ordId')
+                    or order_id in fills or order_id in market_fills):
+                return None
+            receipt = confirmed_close_fill(order, position, order_id, entry_ms=entry_ms, latest_ms=latest_ms)
+            if receipt is None:
+                return None
+            market_fills[order_id] = receipt
+            if receipt[0] > 0:
+                fees.append(order_fee_usdc(order))
+    fills.update(market_fills)
     closed_size = math.fsum(receipt[0] for receipt in fills.values())
     tp1_size = math.fsum(fills[order_id][0] for order_id in tp1_ids)
     planned_tp1 = finite_number(position.get('tp1_sz'))
@@ -104,13 +122,16 @@ def get_exit_receipt(position, creds, broker, now):
     exit_price = math.fsum(size * price for size, price, _, _ in fills.values()) / closed_size
     pnl = math.fsum(receipt[2] for receipt in fills.values())
     runner_size = closed_size - tp1_size
-    runner_exit_price = (math.fsum(fills[order_id][0] * fills[order_id][1] for order_id in runner_ids) / runner_size
+    runner_exit_price = (math.fsum(fills[order_id][0] * fills[order_id][1]
+                                  for order_id in (*runner_ids, *market_fills)) / runner_size
                          if runner_size > 0 else None)
     tp1_exit_price = (math.fsum(fills[order_id][0] * fills[order_id][1] for order_id in tp1_ids) / tp1_size
                       if tp1_size > 0 else None)
     result = dict(entry_px=entry_price, exit_px=exit_price, contracts=closed_size,
                   tp1_contracts=tp1_size, tp1_exit_px=tp1_exit_price, runner_exit_px=runner_exit_price,
                   pnl_usdc=pnl, last_exit_ms=max(receipt[3] for receipt in fills.values()))
+    if market_fills:
+        result['bot_close_contracts'] = math.fsum(receipt[0] for receipt in market_fills.values())
     if all(fee is not None for fee in fees):
         trading_fee = math.fsum(fees)
         result.update(trading_fee_usdc=trading_fee, pnl_after_fees_usdc=math.fsum((pnl, trading_fee)))
@@ -134,10 +155,11 @@ def audit_exit_fills():
                                'positive' if after_fees > 0 else 'negative' if after_fees < 0 else 'flat')
                 entry_at = datetime.fromtimestamp(position['entry_last_fill_ms']/1000, timezone.utc)
                 log.info('exit receipt verified signal=%s inst=%s broker_pnl=%s signal_status=%s '
-                         'tp1_filled=%s position=%s after_fees=%s entry_session=%s',
+                         'tp1_filled=%s position=%s after_fees=%s entry_session=%s bot_market_exit=%s',
                          position['signal_id'], position['inst_id'],
                          outcome, position['signal_status'], receipt['tp1_contracts'] > 0,
-                         position['id'], net_outcome, xperp_underlying_phase(entry_at))
+                         position['id'], net_outcome, xperp_underlying_phase(entry_at),
+                         receipt.get('bot_close_contracts', 0) > 0)
         except (ValueError, TypeError, KeyError, ArithmeticError, OSError) as exc:
             log.warning('Exit fill verification deferred (%s)', type(exc).__name__)
 

@@ -713,14 +713,16 @@ def get_last_fill_px(creds: dict, inst_id: str, *, since_ts=None,
         return None
 
 
-def close_position_market(creds: dict, inst_id: str) -> tuple:
+def close_position_market(creds: dict, inst_id: str, *, client_order_id: str | None = None) -> tuple:
     """Keep protection until the exchange confirms the position is flat.
 
     An accepted close request is not a fill. Errors containing 'position' must
     never be interpreted as success without reading the actual position.
     """
-    ok, data = _request(creds, "POST", "/api/v5/trade/close-position",
-                        body={"instId": inst_id, "mgnMode": "isolated"})
+    body = {"instId": inst_id, "mgnMode": "isolated"}
+    if client_order_id:
+        body["clOrdId"] = client_order_id
+    ok, data = _request(creds, "POST", "/api/v5/trade/close-position", body=body)
     read_ok, size = get_position_size(creds, inst_id)
     if read_ok and size == 0:
         # A transient empty positions response must not retire local tracking

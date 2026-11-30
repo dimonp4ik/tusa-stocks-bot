@@ -51,7 +51,7 @@ from src.db import (
     at_get_active_traders, at_get, at_set_balance,
     at_create_entry_intent, at_mark_entry_submitting, at_release_unsent_entry,
     at_update_entry_intent_protection, at_activate_entry_intent,
-    at_open_positions_for_signal, at_update_position_sl,
+    at_open_positions_for_signal, at_update_position_sl, at_record_market_close_attempt,
     at_close_position, at_all_open_positions, at_reduce_position_sz,
     at_has_open_position,
     get_signal_by_id,
@@ -1028,6 +1028,16 @@ def update_trailing(sig: dict, stop_px: float) -> None:
             log.warning(f"autotrade trailing failed pos#{pos['id']}: {e}")
 
 
+def _close_tracked_position(pos: dict, creds: dict) -> tuple:
+    entry_client_id = pos.get("client_order_id")
+    if entry_client_id and pos.get("sl_algo_id"):
+        close_id = at_record_market_close_attempt(pos["id"], entry_client_id)
+        if close_id:
+            return okx.close_position_market(creds, pos["inst_id"], client_order_id=close_id)
+        log.warning("Market close receipt ID unavailable for position %s", pos["id"])
+    return okx.close_position_market(creds, pos["inst_id"])
+
+
 def _clear_closed_protection(pos: dict, creds: dict, *, notify=None) -> bool:
     """Clear the old fixed-size TP1 before releasing a confirmed-flat position."""
     inst_id = pos["inst_id"]
@@ -1068,9 +1078,9 @@ def mirror_transition(sig: dict, new_status: str, exit_px: float, *, notify=None
 
             if new_status in _CLOSE_STATUSES:
                 # Confirm flatness before cancelling the associated exits.
-                ok, err = okx.close_position_market(creds, pos["inst_id"])
+                ok, err = _close_tracked_position(pos, creds)
                 if not ok:
-                    ok, err = okx.close_position_market(creds, pos["inst_id"])
+                    ok, err = _close_tracked_position(pos, creds)
                 if not ok:
                     log.error(f"autotrade CLOSE PENDING {pos['user_id']} "
                               f"{pos['inst_id']}: close not confirmed; protection retained "
@@ -1244,9 +1254,9 @@ def poll_exchange_closes() -> None:
                 log.warning(f"autotrade reconcile pos#{pos['id']} "
                             f"{pos['inst_id']}: signal already {_sig['status']} "
                             f"but position still open on the exchange")
-                _rok, _rerr = okx.close_position_market(creds, pos["inst_id"])
+                _rok, _rerr = _close_tracked_position(pos, creds)
                 if not _rok:
-                    _rok, _rerr = okx.close_position_market(creds, pos["inst_id"])
+                    _rok, _rerr = _close_tracked_position(pos, creds)
                 _rbase = pos["inst_id"].split("-")[0]
                 if not _rok:
                     log.error(f"autotrade CLOSE PENDING {pos['user_id']} "

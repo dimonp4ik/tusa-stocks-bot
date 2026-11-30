@@ -14,6 +14,7 @@ Lifecycle:
 """
 
 import sqlite3
+import uuid
 import time as time_mod
 import json
 import sys
@@ -36,7 +37,7 @@ PROFIT_STATUSES = ("TP2_HIT", "BREAKEVEN", "TP1_EXPIRED", "TP1_HIT", "TP1_TRAIL"
 
 
 @contextmanager
-def _conn():
+def _conn(timeout=30.0):
     """One connection per call, in WAL with a generous busy timeout.
 
     Nine scheduled jobs share this file — scan, position monitor, zone watch,
@@ -53,11 +54,11 @@ def _conn():
     connection — journal_mode is a property of the FILE and persists, the
     pragma is idempotent.
     """
-    c = sqlite3.connect(DB_PATH, timeout=30.0)
+    c = sqlite3.connect(DB_PATH, timeout=timeout)
     c.row_factory = sqlite3.Row
     try:
         c.execute("PRAGMA journal_mode=WAL")
-        c.execute("PRAGMA busy_timeout=30000")
+        c.execute(f"PRAGMA busy_timeout={round(timeout * 1000)}")
         c.execute("PRAGMA synchronous=NORMAL")
     except sqlite3.Error:
         # A filesystem that cannot do WAL is still usable in the old mode —
@@ -466,6 +467,15 @@ def init_db():
         _ensure_column(c, "autotrade_positions", "entry_fill_checked_at", "REAL")
         _ensure_column(c, "autotrade_positions", "exit_receipt_json", "TEXT")
         _ensure_column(c, "autotrade_positions", "exit_receipt_checked_at", "REAL")
+        c.execute("""
+            CREATE TABLE IF NOT EXISTS autotrade_market_closes (
+                client_order_id TEXT PRIMARY KEY NOT NULL,
+                position_id INTEGER NOT NULL,
+                requested_at REAL NOT NULL
+            )
+        """)
+        c.execute("""CREATE INDEX IF NOT EXISTS idx_autotrade_market_closes_position
+                     ON autotrade_market_closes(position_id, requested_at DESC)""")
         _ensure_column(c, "autotrade_positions", "client_order_id", "TEXT")
         _ensure_column(c, "autotrade_positions", "entry_submit_started_at", "REAL")
         _ensure_column(c, "autotrade_positions", "entry_account_short_count", "INTEGER")
@@ -2691,6 +2701,21 @@ def at_entry_fill_checks(now: float) -> list:
 
 
 
+def at_record_market_close_attempt(pos_id: int, entry_client_id: str) -> str | None:
+    """Reserve a distinct receipt ID without delaying a risk-critical close."""
+    client_id = 'x' + uuid.uuid4().hex[:31]
+    try:
+        with _conn(timeout=.15) as c:
+            saved = c.execute("""
+                INSERT INTO autotrade_market_closes (client_order_id, position_id, requested_at)
+                SELECT ?, id, ? FROM autotrade_positions
+                WHERE id = ? AND client_order_id = ? AND status = 'OPEN' AND sl_algo_id != ''
+            """, (client_id, time_mod.time(), pos_id, entry_client_id)).rowcount
+    except sqlite3.Error:
+        return None
+    return client_id if saved else None
+
+
 def at_exit_fill_checks(now: float) -> list:
     """Read a bounded batch of recent closures for exchange reconciliation."""
     with _conn() as c:
@@ -2708,7 +2733,14 @@ def at_exit_fill_checks(now: float) -> list:
               AND (p.exit_receipt_checked_at IS NULL OR p.exit_receipt_checked_at <= ?)
             ORDER BY pending_receipt DESC, p.exit_receipt_checked_at ASC, p.closed_at DESC LIMIT 2
         """, (now - 3 * 86400, now - 180)).fetchall()
-        return [dict(row) for row in rows]
+        result = []
+        for row in rows:
+            ids = c.execute("""
+                SELECT client_order_id FROM autotrade_market_closes
+                WHERE position_id = ? ORDER BY requested_at DESC, rowid DESC LIMIT 4
+            """, (row['id'],)).fetchall()
+            result.append(dict(row, market_close_client_ids=tuple(item[0] for item in ids)))
+        return result
 
 
 def at_record_exit_fill_check(pos_id: int, client_order_id: str, now: float, receipt: dict | None) -> bool:
