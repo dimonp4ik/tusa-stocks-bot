@@ -332,6 +332,41 @@ def _open_for_user_locked(u: dict, sig: dict, inst_id: str, disp: str) -> None:
         _open_for_account_locked(u, sig, inst_id, disp, creds, account_key)
 
 
+def _record_entry_equity(u, sig, inst_id, disp, balance, *, state=None):
+    """Persist the loss latch before a new order may use this equity snapshot."""
+    uid = u["user_id"]
+    state_key = f"risk_guard:{uid}"
+    try:
+        if state is None:
+            state = json.loads(get_bot_state(state_key) or '{}')
+        peak_floor = max(float(u.get("last_balance") or 0), AUTOTRADE_EQUITY_PEAK_FLOOR)
+        now = time.time()
+        state, blocked = checked_equity_guard(state, equity=balance, now=now,
+            max_daily_loss=AUTOTRADE_MAX_DAILY_LOSS, max_drawdown=AUTOTRADE_MAX_DRAWDOWN,
+            peak_floor=peak_floor)
+        state.update(last_block=blocked, equity=balance, checked_at=now,
+                     max_daily_loss=AUTOTRADE_MAX_DAILY_LOSS, max_drawdown=AUTOTRADE_MAX_DRAWDOWN)
+        set_bot_state(state_key, json.dumps(state))
+        if blocked is None:
+            return state
+        _entry_skip(
+            uid, sig, inst_id, f"лимит потерь: {blocked}",
+            f"⏸ Автотрейдинг: {disp} пропущен по лимиту потерь. "
+            "Открытые позиции продолжают сопровождаться.\n"
+            + risk_status_text(state, now=now))
+        log.warning("autotrade risk guard: %s; drawdown_pct=%.3f; "
+                    "drawdown_limit_pct=%.3f; latched=%s; snapshot_day=%s",
+                    blocked, 100 * max(0., 1 - balance / state["peak"]),
+                    100 * AUTOTRADE_MAX_DRAWDOWN, state["paused"], state["day"])
+    except Exception as exc:
+        log.error("autotrade risk state unavailable; entry refused: %s", exc)
+        _entry_skip(
+            uid, sig, inst_id, "проверка лимита потерь недоступна",
+            f"⚠️ Автотрейдинг: {disp} пропущен — временно не удалось "
+            "проверить лимит потерь. Бот отказался от входа для безопасности.")
+    return None
+
+
 def _open_for_account_locked(
     u: dict, sig: dict, inst_id: str, disp: str, creds: dict,
     account_key: str | None,
@@ -372,37 +407,8 @@ def _open_for_account_locked(
         _dm(uid, f"⚠️ Автотрейдинг: не смог прочитать баланс OKX — сделка по {disp} пропущена.\n`{balance}`")
         return
     at_set_balance(uid, balance)
-    try:
-        state_key = f"risk_guard:{uid}"
-        state = json.loads(get_bot_state(state_key) or '{}')
-        previous_balance = float(u.get('last_balance') or 0)
-        peak_floor = max(previous_balance, AUTOTRADE_EQUITY_PEAK_FLOOR)
-        state, blocked = checked_equity_guard(state, equity=balance,
-            now=time.time(),
-            max_daily_loss=AUTOTRADE_MAX_DAILY_LOSS, max_drawdown=AUTOTRADE_MAX_DRAWDOWN,
-            peak_floor=peak_floor)
-        state["last_block"] = blocked
-        state.update(equity=balance, checked_at=time.time(),
-                     max_daily_loss=AUTOTRADE_MAX_DAILY_LOSS,
-                     max_drawdown=AUTOTRADE_MAX_DRAWDOWN)
-        set_bot_state(state_key, json.dumps(state))
-        if blocked:
-            _entry_skip(
-                uid, sig, inst_id, f"лимит потерь: {blocked}",
-                f"⏸ Автотрейдинг: {disp} пропущен по лимиту потерь. "
-                "Открытые позиции продолжают сопровождаться.\n"
-                + risk_status_text(state, now=time.time()))
-            log.warning("autotrade risk guard: %s; drawdown_pct=%.3f; "
-                        "drawdown_limit_pct=%.3f; latched=%s; snapshot_day=%s",
-                        blocked, 100 * max(0., 1 - balance / state["peak"]),
-                        100 * AUTOTRADE_MAX_DRAWDOWN, state["paused"], state["day"])
-            return
-    except Exception as exc:
-        log.error("autotrade risk state unavailable; entry refused: %s", exc)
-        _entry_skip(
-            uid, sig, inst_id, "проверка лимита потерь недоступна",
-            f"⚠️ Автотрейдинг: {disp} пропущен — временно не удалось "
-            "проверить лимит потерь. Бот отказался от входа для безопасности.")
+    risk_state = _record_entry_equity(u, sig, inst_id, disp, balance)
+    if risk_state is None:
         return
 
     # The client owns position sizing. Strategy/regime fields may decide
@@ -599,6 +605,12 @@ def _open_for_account_locked(
         at_close_position(intent_id, "ENTRY_EXPIRED")
         _entry_skip(uid, sig, inst_id, "истёк срок входа",
                     f"ℹ️ Автотрейдинг: {disp} пропущен — истёк срок входа.")
+        return
+    same_risk_day = datetime.fromtimestamp(time.time(), timezone.utc).date().isoformat() == risk_state["day"]
+    if (latest_balance_ok and latest_balance > 0
+            and (latest_balance != balance or not same_risk_day)
+            and _record_entry_equity(u, sig, inst_id, disp, latest_balance, state=risk_state) is None):
+        at_close_position(intent_id, "ENTRY_LATE_RISK_REFUSED")
         return
     if (not margin_ok or not latest_balance_ok or latest_balance <= 0
             or inst_id in latest_positions["inst_ids"]

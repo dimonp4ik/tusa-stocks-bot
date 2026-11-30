@@ -1,3 +1,4 @@
+import json
 import time
 from contextlib import ExitStack
 from types import SimpleNamespace
@@ -8,7 +9,8 @@ from src.shared_capacity_transport import CapacityUnavailable
 
 
 def entry_harness(prepare=True,reserve_error=False,begin_error=False,expire=False,
-                  refresh_ask=None, *, native_direction=None, backing_level=None, submit_allowed=True):
+                  refresh_ask=None, *, native_direction=None, backing_level=None,
+                  submit_allowed=True, latest_equity=None):
     spec=dict(ctVal=1,lotSz=.001,minSz=.001,tickSz=.01)
     sig=dict(id=1,symbol='TEST',direction='LONG',entry_price=100,sl=98,tp1=102,tp2=110)
     if native_direction is not None:
@@ -27,7 +29,7 @@ def entry_harness(prepare=True,reserve_error=False,begin_error=False,expire=Fals
         shared.begin.side_effect=lambda *args:wall.__setitem__(0,wall[0]+4)
     with ExitStack() as stack:
         for name,value in [('_creds_of',{'test':True}),('at_has_open_position',False),
-            ('at_set_balance',None),('get_bot_state',None),('set_bot_state',None),
+            ('at_set_balance',None),('get_bot_state',None),
             ('set_signal_size_mult',None),('at_all_open_positions',[]),('_dm',None)]:
             stack.enter_context(patch.object(at,name,return_value=value))
         shared.skip = stack.enter_context(patch.object(at,'_entry_skip'))
@@ -37,6 +39,11 @@ def entry_harness(prepare=True,reserve_error=False,begin_error=False,expire=Fals
             ('ensure_leverage',(True,None)),('get_order_book',dict(ts=time.time()*1000,
                 bids=[[99.99,1000]],asks=[[100.01,1000]]))]:
             stack.enter_context(patch.object(at.okx,name,return_value=value))
+        shared.record_risk = stack.enter_context(patch.object(at, 'set_bot_state'))
+        stack.enter_context(patch.object(at, 'AUTOTRADE_MAX_DAILY_LOSS', .01))
+        stack.enter_context(patch.object(at, 'AUTOTRADE_MAX_DRAWDOWN', .03))
+        if latest_equity is not None:
+            at.okx.get_balance.side_effect = [(True, 128.), (True, latest_equity)]
         stack.enter_context(patch.object(at,'_shared_capacity',shared))
         stack.enter_context(patch.object(at.time,'monotonic',side_effect=lambda:clock[0]))
         if refresh_ask is not None:
@@ -87,6 +94,28 @@ def test_stale_book_is_refreshed_and_reserved_quantity_or_bracket_can_refuse_ent
     _,create,mark,close,order=entry_harness(refresh_ask=ask)
     create.assert_called_once();mark.assert_not_called();order.assert_not_called()
     close.assert_called_once_with(91,'ENTRY_BOOK_CHANGED')
+
+
+@pytest.mark.parametrize(('latest_equity', 'reason'), [(125., 'daily loss limit'), (123., 'drawdown limit')])
+def test_new_loss_limit_breach_persists_and_closes_intent_before_reserving(latest_equity, reason):
+    shared, create, mark, close, order = entry_harness(latest_equity=latest_equity)
+    create.assert_called_once()
+    close.assert_called_once_with(91, 'ENTRY_LATE_RISK_REFUSED')
+    shared.reserve.assert_not_called()
+    shared.begin.assert_not_called()
+    mark.assert_not_called()
+    order.assert_not_called()
+    state_key, snapshot = shared.record_risk.call_args.args
+    assert state_key == 'risk_guard:7'
+    assert json.loads(snapshot)['last_block'] == reason
+    assert json.loads(snapshot)['equity'] == latest_equity
+
+
+def test_small_equity_change_preserves_market_entry():
+    shared, create, mark, _, order = entry_harness(latest_equity=127.9)
+    shared.reserve.assert_called_once()
+    mark.assert_called_once()
+    assert order.call_args.args[3] == create.call_args.args[4] == .383
 
 
 def test_stale_book_refresh_can_pass_with_the_same_reserved_quantity():
