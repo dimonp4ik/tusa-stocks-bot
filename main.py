@@ -4399,7 +4399,7 @@ def _persist_native_scan_audit(payload: dict) -> None:
     """Keep the latest scan explainable after a worker restart or quiet week."""
     strategy = payload.get("strategy") or {}
     log.info("Native X-Perp scan funnel %s", json.dumps({
-        "entry_bar": strategy.get("entry_time"),
+        "signal_bar": strategy.get("signal_time"),
         "result": payload["result"],
         "strategy_result": strategy.get("result"),
         "fetched": payload.get("fetched"),

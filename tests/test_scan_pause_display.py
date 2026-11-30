@@ -2,6 +2,7 @@ import os
 os.environ['BOT_STARTUP_ENABLED']='0'
 os.environ['PYTHON_DOTENV_DISABLED']='1'
 import json
+import logging
 from unittest.mock import patch
 import main
 
@@ -38,3 +39,19 @@ def test_pause_audit_without_timing_does_not_log_an_exception(caplog):
         main._persist_native_scan_audit(dict(ts=1_800_000_000,result='daily_loss_pause'))
     write.assert_called_once()
     assert 'Native scan audit persistence failed' not in caplog.text
+
+
+def test_scan_funnel_links_filtered_candidates_to_the_signal_bar(caplog):
+    payload = dict(ts=1_800_000_910, result='candidates', raw_setups=2,
+                   strategy=dict(signal_time=1_800_000_000, rejected={'abs_z': 42}),
+                   publish_candidates=2, publish_rejects={'spread_at_publish': 2}, published=0)
+    with patch.object(main, 'set_bot_state'), caplog.at_level(logging.INFO, logger=main.log.name):
+        main._persist_native_scan_audit(payload)
+    prefix = 'Native X-Perp scan funnel '
+    entry = next(record.message for record in caplog.records if record.message.startswith(prefix))
+    funnel = json.loads(entry[len(prefix):])
+    assert funnel['signal_bar'] == 1_800_000_000
+    assert funnel['strategy_rejects'] == {'abs_z': 42}
+    assert funnel['publish_candidates'] == 2
+    assert funnel['publication_rejects'] == {'spread_at_publish': 2}
+    assert funnel['published'] == 0
