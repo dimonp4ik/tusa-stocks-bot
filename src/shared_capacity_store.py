@@ -12,6 +12,8 @@ import sqlite3
 import time
 import uuid
 
+from src.okx_order_rejections import REJECTED_ENTRY_CODES
+
 OWNERS={'crypto':4,'stocks':8}
 ACTIVE=('RESERVED','SUBMITTING','OPEN')
 PEER_MAX_AGE=180
@@ -293,7 +295,7 @@ class CapacityStore:
                         or now-row['created']<90):
                     raise CapacityError('terminal flatness not proven')
             elif evidence.get('kind')=='rejected_flat':
-                if (evidence.get('rejection_code') not in {'51007','51008'}
+                if (evidence.get('rejection_code') not in REJECTED_ENTRY_CODES
                         or integer(evidence.get('flat_reads',0))<2
                         or evidence.get('pending_entries_clear') is not True
                         or now-row['created']<90):

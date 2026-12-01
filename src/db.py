@@ -2808,6 +2808,18 @@ def at_short_exposure_audit(since_ts: float) -> dict:
         return dict(row) | dict(pending)
 
 
+def at_abort_entry_before_request(pos_id: int) -> bool:
+    """Close a dispatch claimed by this caller before it made any OKX request."""
+    with _conn() as c:
+        return c.execute(
+            "UPDATE autotrade_positions SET status = 'CLOSED', closed_at = ?, "
+            "close_reason = 'ENTRY_DISPATCH_EXPIRED', entry_submit_started_at = 0 "
+            "WHERE id = ? AND status = 'ENTRY_PENDING' AND entry_submit_started_at > 0 "
+            "AND sl_algo_id = ''",
+            (time_mod.time(), pos_id),
+        ).rowcount == 1
+
+
 def at_release_unsent_entry(pos_id: int) -> bool:
     """Release a reservation only if no worker claimed it for submission."""
     with _conn() as c:

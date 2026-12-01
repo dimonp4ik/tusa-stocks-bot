@@ -29,6 +29,8 @@ from decimal import Decimal
 
 import requests
 
+from src.okx_order_rejections import REJECTED_ENTRY_CODES
+
 _log = logging.getLogger(__name__)
 
 _BASE_URL_DEFAULT = "https://my.okx.com"
@@ -84,6 +86,13 @@ def _request(creds: dict, method: str, path: str, params: dict = None,
         else:
             resp = requests.post(url, headers=headers, data=body_str, timeout=timeout)
         j = resp.json()
+        code = str(j.get("code"))
+        rejected = j.get("data")
+        if isinstance(rejected, list) and any(
+                isinstance(item, dict) and item.get("ordId")
+                and (code in REJECTED_ENTRY_CODES or str(item.get("sCode")) in REJECTED_ENTRY_CODES)
+                for item in rejected):
+            return False, "request failed: conflicting OKX rejection and order identity"
         if str(j.get("code")) == "0":
             data = j.get("data")
             for item in data if isinstance(data, list) else []:
@@ -92,10 +101,11 @@ def _request(creds: dict, method: str, path: str, params: dict = None,
             return True, data
         # Preserve the actual rejection code for a single rejected request;
         # the outer 1/2 only says that the operation failed.
-        rejected = j.get("data")
+        if code in REJECTED_ENTRY_CODES:
+            return False, f"{j.get('msg') or 'order rejected'} (code {j['code']})"
         if (str(j.get("code")) in {"1", "2"} and isinstance(rejected,list)
                 and len(rejected)==1 and isinstance(rejected[0],dict)
-                and str(rejected[0].get("sCode")) in {"51007", "51008"}
+                and str(rejected[0].get("sCode")) in REJECTED_ENTRY_CODES
                 and not rejected[0].get("ordId")):
             item=rejected[0]
             return False,f"{item.get('sMsg') or 'order rejected'} (sCode {item['sCode']})"

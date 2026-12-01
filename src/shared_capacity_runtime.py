@@ -8,6 +8,7 @@ import threading
 import time
 
 from src import db,okx_trader as okx
+from src.okx_order_rejections import REJECTED_ENTRY_CODES
 from src.shared_capacity_store import CapacityError
 from src.shared_capacity_transport import from_environment,register_capacity_api
 
@@ -217,8 +218,10 @@ class SharedCapacityRuntime:
             good,size=okx.get_position_size(creds,row['inst_id'])
             if not good or size!=0:
                 return
-            rejected=(re.search(r'\((?:sCode|code) (51007|51008)\)$',str(row.get('error') or ''))
+            rejected=(re.search(r'\((?:sCode|code) ([0-9]{5})\)$',str(row.get('error') or ''))
                 if row.get('close_reason')=='ENTRY_REJECTED' else None)
+            if rejected and rejected.group(1) not in REJECTED_ENTRY_CODES:
+                rejected = None
             if not rejected:
                 good,order=okx.get_entry_order_for_release(creds,row['inst_id'],row['client_order_id'],
                     row.get('entry_submit_started_at'),now=self.clock())

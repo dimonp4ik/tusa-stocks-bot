@@ -49,7 +49,8 @@ from config import (
 from src.db import (
     get_bot_state, set_bot_state, compare_and_set_bot_state,
     at_get_active_traders, at_get, at_set_balance,
-    at_create_entry_intent, at_resize_unsent_entry, at_mark_entry_submitting, at_release_unsent_entry,
+    at_create_entry_intent, at_resize_unsent_entry, at_mark_entry_submitting,
+    at_abort_entry_before_request, at_release_unsent_entry,
     at_update_entry_intent_protection, at_activate_entry_intent,
     at_open_positions_for_signal, at_update_position_sl, at_record_market_close_attempt,
     at_close_position, at_all_open_positions, at_reduce_position_sz,
@@ -529,7 +530,7 @@ def _open_for_account_locked(
         return
 
     # Refresh executable depth after leverage setup; last-trade prices may be stale.
-    from src.execution_guard import (execution_quote, execution_quote_with_retry, order_book_snapshot,
+    from src.execution_guard import (MAX_BOOK_AGE_MS, execution_quote, execution_quote_with_retry, order_book_snapshot,
                                      SpreadLimitError, validate_book_freshness)
 
     def size_for_price(price):
@@ -709,9 +710,23 @@ def _open_for_account_locked(
             "shared short-cap audit signal_id=%s inst=%s shorts=%d unknown_sides=%d total=%d",
             sig["id"], inst_id, latest_positions.get("short_count", 0),
             latest_positions.get("unknown_side_count", 0), latest_positions["count"])
+    submitted_at = time.time()
+    account_age = time.monotonic() - account_snapshot_started
+    dispatch_deadline = min(
+        math.floor(float(book['ts']) + MAX_BOOK_AGE_MS),
+        math.floor((submitted_at + _ACCOUNT_SNAPSHOT_MAX_AGE_SEC - account_age) * 1000),
+    )
+    if deadline_ms is not None:
+        dispatch_deadline = min(dispatch_deadline, deadline_ms)
+    if submitted_at * 1000 >= dispatch_deadline:
+        if not at_abort_entry_before_request(intent_id):
+            log.error("autotrade expired dispatch could not release local intent %s", intent_id)
+        _entry_skip(uid, sig, inst_id, "истёк срок проверки стакана или счёта перед отправкой",
+                    f"ℹ️ Автотрейдинг: {disp} пропущен — проверка входа устарела перед отправкой.")
+        return
     ok, ord_id = okx.place_market_entry(
         creds, inst_id, sig["direction"], sz, client_order_id,
-        deadline_ms=deadline_ms)
+        deadline_ms=dispatch_deadline)
     if not ok:
         ambiguous = okx.is_ambiguous_request_error(ord_id)
         if ambiguous:

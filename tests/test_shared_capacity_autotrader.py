@@ -10,7 +10,8 @@ from src.shared_capacity_transport import CapacityUnavailable
 
 def entry_harness(prepare=True,reserve_error=False,begin_error=False,expire=False,
                   refresh_ask=None, *, native_direction=None, backing_level=None,
-                  submit_allowed=True, latest_equity=None, resize_allowed=True):
+                  submit_allowed=True, latest_equity=None, resize_allowed=True,
+                  dispatch_delay=None):
     spec=dict(ctVal=1,lotSz=.001,minSz=.001,tickSz=.01)
     sig=dict(id=1,symbol='TEST',direction='LONG',entry_price=100,sl=98,tp1=102,tp2=110)
     if native_direction is not None:
@@ -46,8 +47,9 @@ def entry_harness(prepare=True,reserve_error=False,begin_error=False,expire=Fals
             at.okx.get_balance.side_effect = [(True, 128.), (True, latest_equity)]
         stack.enter_context(patch.object(at,'_shared_capacity',shared))
         stack.enter_context(patch.object(at.time,'monotonic',side_effect=lambda:clock[0]))
-        if refresh_ask is not None:
+        if refresh_ask is not None or dispatch_delay is not None:
             stack.enter_context(patch.object(at.time,'time',side_effect=lambda:wall[0]))
+        if refresh_ask is not None:
             at.okx.get_order_book.side_effect = [
                 dict(ts=wall[0]*1000, bids=[[99.99,1000]], asks=[[100.01,1000]]),
                 dict(ts=(wall[0]+4)*1000, bids=[[refresh_ask-.02,1000]], asks=[[refresh_ask,1000]]),
@@ -55,6 +57,16 @@ def entry_harness(prepare=True,reserve_error=False,begin_error=False,expire=Fals
         create=stack.enter_context(patch.object(at,'at_create_entry_intent',return_value=91))
         shared.resize = stack.enter_context(patch.object(at,'at_resize_unsent_entry',return_value=resize_allowed))
         mark=stack.enter_context(patch.object(at,'at_mark_entry_submitting',return_value=submit_allowed))
+        shared.abort_dispatch = stack.enter_context(patch.object(
+            at, 'at_abort_entry_before_request', return_value=True))
+        if dispatch_delay is not None:
+            def slow_claim(*args, **kwargs):
+                if dispatch_delay == 'book':
+                    wall[0] += 4
+                elif dispatch_delay == 'account':
+                    clock[0] += 16
+                return submit_allowed
+            mark.side_effect = slow_claim
         shared.release_unsent=stack.enter_context(patch.object(at,'at_release_unsent_entry'))
         close=stack.enter_context(patch.object(at,'at_close_position'))
         order=stack.enter_context(patch.object(at.okx,'place_market_entry',return_value=(False,'rejected')))
@@ -88,6 +100,22 @@ def test_snapshot_that_expires_during_shared_claim_is_not_submitted():
     _,create,mark,close,order=entry_harness(expire=True)
     create.assert_called_once();mark.assert_not_called();order.assert_not_called()
     close.assert_called_once_with(91,'ENTRY_SHARED_EXPIRED')
+
+
+@pytest.mark.parametrize('which',['book','account'])
+def test_proof_expiring_during_local_claim_never_reaches_okx(which):
+    shared, _, mark, close, order = entry_harness(dispatch_delay=which)
+    mark.assert_called_once()
+    shared.abort_dispatch.assert_called_once_with(91)
+    close.assert_not_called()
+    order.assert_not_called()
+
+
+def test_fresh_entry_is_submitted_with_a_short_exchange_deadline():
+    shared, _, _, _, order = entry_harness(dispatch_delay='none')
+    shared.abort_dispatch.assert_not_called()
+    end = order.call_args.kwargs['deadline_ms']
+    assert 0 < end-time.time()*1000 <= 3_000
 
 
 @pytest.mark.parametrize('ask', [100.99, 102.01])

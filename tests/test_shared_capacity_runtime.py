@@ -297,9 +297,11 @@ def test_successful_eu_probe_does_not_authorize_entry_on_wrong_order_host(runtim
     assert runtime.transport.store.status()['active_claims']==0
 
 
-def test_definitive_balance_rejection_does_not_leave_a_permanent_claim(runtime):
+@pytest.mark.parametrize('error',['Order failed (sCode 51008)', 'Order expired (code 50037)',
+                                  'Request deadline expired (sCode 50036)'])
+def test_definitive_rejection_does_not_leave_a_permanent_claim(runtime, error):
     pos_id=intent();begin(runtime,pos_id);db.at_mark_entry_submitting(pos_id)
-    db.at_close_position(pos_id,'ENTRY_REJECTED',error='Order failed (sCode 51008)')
+    db.at_close_position(pos_id,'ENTRY_REJECTED',error=error)
     runtime.test_clock[0]+=91
     with (patch.object(okx,'get_account_configuration',return_value=(True,{'account_uid':'123'})),
           patch.object(okx,'get_order_by_client_id') as order,
@@ -311,12 +313,33 @@ def test_definitive_balance_rejection_does_not_leave_a_permanent_claim(runtime):
     assert db.at_shared_positions()==[]
 
 
-def test_nested_okx_balance_error_preserves_rejection_code():
-    reply=dict(code='1',msg='All operations failed',data=[dict(sCode='51008',sMsg='Not enough margin',ordId='')])
+@pytest.mark.parametrize('code',['51008','50036','50037'])
+def test_nested_okx_error_preserves_definitive_rejection_code(code):
+    reply=dict(code='1',msg='All operations failed',data=[dict(sCode=code,sMsg='Order refused',ordId='')])
     with patch.object(okx.requests,'post',return_value=type('Reply',(),{'json':lambda _:reply})()):
         allowed,error=okx.place_market_entry(dict(api_key='test',api_secret='test',passphrase='test'),
             'TEST-X','LONG',1,'test-order')
-    assert not allowed and error.endswith('(sCode 51008)')
+    assert not allowed and error.endswith(f'(sCode {code})')
+
+
+def test_dispatch_aborted_before_any_request_releases_claim_without_broker_lookup(runtime):
+    pos_id=intent();begin(runtime,pos_id);assert db.at_mark_entry_submitting(pos_id)
+    assert db.at_abort_entry_before_request(pos_id)
+    assert not db.at_abort_entry_before_request(pos_id)
+    with patch.object(okx,'get_position_size') as position:
+        runtime.maintenance(lambda _:{'test':True})
+    position.assert_not_called()
+    assert runtime.transport.store.status()['active_claims']==0
+    assert db.at_shared_positions()==[]
+
+
+@pytest.mark.parametrize('outer,inner',[('50037','0'),('1','50037'),('0','50036')])
+def test_order_id_with_expiry_code_requires_ambiguous_order_reconciliation(outer, inner):
+    reply = dict(code=outer, data=[dict(sCode=inner, ordId='12345')])
+    with patch.object(okx.requests,'post',return_value=type('Reply',(),{'json':lambda _:reply})()):
+        allowed,error=okx.place_market_entry(dict(api_key='test',api_secret='test',passphrase='test'),
+            'TEST-X','LONG',1,'test-order')
+    assert not allowed and okx.is_ambiguous_request_error(error)
 
 
 def inactive_legacy_position():
