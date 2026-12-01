@@ -986,6 +986,23 @@ def open_positions_for_signal(sig: dict) -> None:
     threading.Thread(target=_run, daemon=True, name=f"autotrade-{sig['id']}").start()
 
 
+def _amend_confirmed_stop(pos: dict, creds: dict, target: float, previous: float) -> None:
+    instrument, algo_id = pos["inst_id"], pos["sl_algo_id"]
+    ok, err = okx.amend_protection_sl(creds, instrument, algo_id, target)
+    if not ok:
+        log.warning("autotrade SL amend failed pos#%s: %s", pos["id"], err)
+        return
+    # OKX's acknowledgement does not report the active SL. Keep the prior
+    # value until the live algo confirms this trigger or a tighter one.
+    confirmed, active_stop = okx.get_live_protection_sl(creds, instrument, algo_id)
+    sign = 1 if pos["direction"] == "LONG" else -1
+    if confirmed and sign * (active_stop - target) >= 0:
+        if active_stop != previous:
+            at_update_position_sl(pos["id"], active_stop)
+    else:
+        log.info("autotrade stop confirmation pending pos#%s", pos["id"])
+
+
 def update_trailing(sig: dict, stop_px: float) -> None:
     """Engine's current post-TP1 trail moved → amend every user's exchange SL.
     Called each monitor cycle while the signal stays TP1_PARTIAL."""
@@ -996,27 +1013,20 @@ def update_trailing(sig: dict, stop_px: float) -> None:
         return
     for pos in positions:
         try:
-            # Only push amendments that actually move the stop (avoid API spam)
+            if not pos.get("sl_algo_id"):
+                continue
             old = float(pos.get("sl_px") or 0)
             tick = (okx.get_xperp_spec(pos["inst_id"]) or {}).get("tickSz", 0)
             new = okx.round_to_tick(float(stop_px), tick)
-            if old and abs(new - old) < (tick or 1e-9):
+            if not math.isfinite(new) or new <= 0:
                 continue
-            # A trailing stop only ever moves TOWARDS price. The engine
-            # recomputes the post-TP1 peak from scratch every cycle out of the
-            # candles that came back, so a short window — or the fallback to
-            # the deep feed when the X-Perp call fails, whose highs are lower
-            # than the thin X-Perp's — understates the peak and hands us a
-            # LOOSER stop. Amending to it would push the exchange stop back
-            # away from price and give up profit already locked in, purely
-            # because one data fetch came back thin. Ratchet against the last
-            # stop actually set, which is what sl_px records.
-            if old:
-                _long = str(pos.get("direction", "")).upper() == "LONG"
-                if (new < old) if _long else (new > old):
-                    log.info(f"autotrade trail held pos#{pos['id']}: "
-                             f"engine asked {new}, keeping {old}")
-                    continue
+            sign = 1 if pos["direction"] == "LONG" else -1
+            # A recomputed trail can lose an earlier peak. Keep the cached
+            # ratchet floor and check equal levels, including legacy values
+            # written before the live trigger was confirmed.
+            if old and sign * (new - old) < 0:
+                log.info("autotrade trail held pos#%s: engine asked %s, keeping %s", pos["id"], new, old)
+                continue
             u = at_get(pos["user_id"])
             creds = _creds_of(u) if u else None
             if not creds:
@@ -1026,16 +1036,11 @@ def update_trailing(sig: dict, stop_px: float) -> None:
             if not ok:
                 log.warning("autotrade trail lookup failed pos#%s: %s", pos["id"], live)
                 continue
-            is_long = pos["direction"] == "LONG"
-            if (live >= new if is_long else live <= new):
+            if sign * (live - new) >= 0:
                 if live != old:
                     at_update_position_sl(pos["id"], live)
                 continue
-            ok, err = okx.amend_protection_sl(creds, pos["inst_id"], pos["sl_algo_id"], new)
-            if ok:
-                at_update_position_sl(pos["id"], new)
-            else:
-                log.warning(f"autotrade SL amend failed pos#{pos['id']}: {err}")
+            _amend_confirmed_stop(pos, creds, new, old)
         except Exception as e:
             log.warning(f"autotrade trailing failed pos#{pos['id']}: {e}")
 
@@ -1124,24 +1129,16 @@ def mirror_transition(sig: dict, new_status: str, exit_px: float, *, notify=None
                     _be_src = float(pos.get("entry_px") or sig["entry_price"])
                     be_px = okx.round_to_tick(_be_src, tick)
                     old = float(pos.get("sl_px") or 0)
-                    already_protected = old > 0 and (
-                        old >= be_px if pos["direction"] == "LONG" else old <= be_px)
-                    if not already_protected:
-                        ok, live = okx.get_live_protection_sl(
-                            creds, pos["inst_id"], pos["sl_algo_id"])
-                        if not ok:
-                            log.warning("autotrade breakeven lookup failed pos#%s: %s",
-                                        pos["id"], live)
-                        elif (live >= be_px if pos["direction"] == "LONG" else live <= be_px):
+                    ok, live = okx.get_live_protection_sl(
+                        creds, pos["inst_id"], pos["sl_algo_id"])
+                    if not ok:
+                        log.warning("autotrade breakeven lookup failed pos#%s: %s",
+                                    pos["id"], live)
+                    elif (live >= be_px if pos["direction"] == "LONG" else live <= be_px):
+                        if live != old:
                             at_update_position_sl(pos["id"], live)
-                        else:
-                            ok, err = okx.amend_protection_sl(
-                                creds, pos["inst_id"], pos["sl_algo_id"], be_px)
-                            if ok:
-                                at_update_position_sl(pos["id"], be_px)
-                            else:
-                                log.warning("autotrade breakeven amend failed pos#%s: %s",
-                                            pos["id"], err)
+                    else:
+                        _amend_confirmed_stop(pos, creds, be_px, old)
                 except Exception as e:
                     log.warning(f"autotrade breakeven amend failed pos#{pos['id']}: {e}")
 
