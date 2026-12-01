@@ -845,11 +845,16 @@ def _structure_observer_status_text():
             recheck_status = (f"spread rechecks {len(spreads)}/{len(rechecks)} native setups, "
                               f"{sum(bp <= 10 for bp in spreads)} within 10 bp, "
                               f"{sum(bp <= 15 for bp in spreads)} within 15 bp; ")
+        rpi_status = ''
+        if 'rpi_books' in latest:
+            rpi = [row for row in latest['rpi_books'].values() if row['status']=='observed']
+            rpi_status = (f"RPI quotes {len(rpi)}/{len(latest['rpi_books'])}, "
+                          f"{sum(row['rescued_from_wide'] for row in rpi)} passed only with RPI; ")
         return (f"Structure quote observer: {state['status']}; last {age} min ago; scans {state['scans']}; "
                 f"observations {state['observations']}; valid books {state['quotes']}; "
                 f"structural candidates {state['candidates']}; last history {latest.get('loaded',0)}/"
                 f"{latest.get('expected',0)}; last books {latest.get('quotes',0)}; {spread_status}{activity_status}"
-                f"{recheck_status}"
+                f"{recheck_status}{rpi_status}"
                 f"last quote errors {json.dumps(latest.get('quote_errors',{}),sort_keys=True)}; research only. ")
     except Exception:
         return 'Structure quote observer: archive status unavailable. '

@@ -10,6 +10,7 @@ import time
 
 from src import stock_xperp_native_shadow as native
 from src.execution_guard import MAX_ENTRY_SPREAD
+from src.rpi_quote_observer import compare_rpi_book
 from src.structure_observation_store import ObservationStore,closed_frame,encoded
 
 LEGACY_PROFILE='stock_swing2_original_target_quote_observer_v1'
@@ -117,9 +118,15 @@ class PublicSource:
         return get_klines_xperp(symbol,limit=native.REQUIRED_HISTORY_BARS)
 
     def book(self,instrument):
+        return self._book(instrument, "books", size=5, timeout=5)
+
+    def rpi_book(self,instrument):
+        return self._book(instrument, "books-rpi", size=50, timeout=2)
+
+    def _book(self,instrument,endpoint,*,size,timeout):
         from src.binance_client import _okx_get
         self._pace()
-        answer=_okx_get('/api/v5/market/books',dict(instId=instrument,sz=5),timeout=5)
+        answer=_okx_get(f'/api/v5/market/{endpoint}',dict(instId=instrument,sz=size),timeout=timeout)
         row=(answer.get('data') or [None])[0]
         # This single-instrument endpoint normally omits instId. Its request
         # identifies the contract; reject a conflicting echoed id if supplied.
@@ -268,6 +275,24 @@ class StockStructureObserver:
                     summary['quoted_candidates']+=int(geometry is not None and book['ok'])
                     if not book['ok']:errors[book['rejection']]+=1
             summary['quote_errors']=dict(errors)
+            def rpi(symbol):
+                try:
+                    if self.clock() >= min(started+150, bucket+native.MAX_SIGNAL_AGE_SECONDS):
+                        return dict(status='deadline')
+                    instrument = instruments[symbol]
+                    raw = self.source.rpi_book(instrument)
+                    received = self.clock()
+                    if received >= bucket+native.MAX_SIGNAL_AGE_SECONDS:
+                        return dict(status='deadline')
+                    proposal = candidates[symbol]
+                    return compare_rpi_book(raw, received*1000, proposal['direction'], specs[instrument],
+                                            backing_level=float(proposal['backing_level']))
+                except (KeyError, TypeError, ValueError, IndexError, OverflowError):
+                    return dict(status='unverified')
+                except Exception as exc:
+                    log.debug('RPI quote unavailable (%s)',type(exc).__name__)
+                    return dict(status='unavailable')
+
             # Collect only candidate instruments after taking every entry quote.
             # Late or incomplete activity data stays missing in the study.
             def activity(symbol):
@@ -296,6 +321,12 @@ class StockStructureObserver:
             with ThreadPoolExecutor(max_workers=4) as pool:
                 summary['spread_rechecks'] = dict(zip(retry_candidates, pool.map(recheck_spread, retry_candidates),
                                                       strict=True))
+            if hasattr(self.source,'rpi_book') and candidates:
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    summary['rpi_books'] = dict(zip(candidates,pool.map(rpi,candidates),strict=True))
+                verified_rpi = [row for row in summary['rpi_books'].values() if row['status']=='observed']
+                log.info('Native stock RPI audit bucket=%s candidates=%s checked=%s rescued=%s', bucket,
+                         len(candidates),len(verified_rpi),sum(row['rescued_from_wide'] for row in verified_rpi))
             status='complete' if (complete and summary['quotes']==len(self.symbols)
                 and summary['specs_available']==len(self.symbols) and protocol_ok) else 'partial'
             self.store.finish(PROFILE,bucket,self.clock(),status,summary)

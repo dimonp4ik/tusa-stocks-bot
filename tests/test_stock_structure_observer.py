@@ -6,6 +6,7 @@ from unittest.mock import patch
 import pytest
 
 from src import stock_xperp_native_shadow as native
+from src.rpi_quote_observer import compare_rpi_book
 from src.stock_structure_observer import (StockStructureObserver,PROFILE,FROZEN_AT,
     PublicSource,book_evidence,closed_minute_activity,signal_geometry,observer_path)
 from src.structure_observation_store import ObservationStore,closed_frame
@@ -43,7 +44,7 @@ class Source:
         self.candidate_calls+=1;diagnostics['result']='candidates'
         assert all(series['volume'] == frame()['volume_contracts'] for series in frames.values())
         return [dict(symbol='AAAUSDT',direction='LONG',entry=100.,atr14_fraction=.004,
-            target_r=2.5,signal_bar_ts=BUCKET-900,entry_time=BUCKET)]
+            target_r=2.5,backing_level=99.5,signal_bar_ts=BUCKET-900,entry_time=BUCKET)]
     def place_order(self,*args):raise AssertionError('collector must never trade')
 
 
@@ -170,6 +171,59 @@ def test_single_instrument_books_accept_actual_okx_payload_without_echoed_id():
     with patch('src.binance_client._okx_get',return_value=dict(code='0',data=[row])) as request:
         assert source.book('AAA-X')==row
     assert request.call_args.args[1]['instId']=='AAA-X'
+
+
+def rpi_snapshot():
+    return dict(ts=NOW*1000,
+                bids=[['99.985','10','0','1'],['99.96','10','10','1']],
+                asks=[['100.015','10','0','1'],['100.04','10','10','1']])
+
+
+def test_rpi_compares_backing_and_size_in_the_same_snapshot():
+    spec=dict(ctVal=.1,lotSz=1,minSz=1,tickSz=.005)
+    observed=compare_rpi_book(rpi_snapshot(),NOW*1000,'LONG',spec,backing_level=99.5)
+    assert observed['status']=='observed' and observed['extra_levels']==2
+    assert observed['organic']==dict(status='wide',spread_bps=pytest.approx(8.))
+    assert observed['combined']['spread_bps']==pytest.approx(3.)
+    assert observed['rescued_from_wide']
+    assert observed['combined']['contracts']==3
+    assert not compare_rpi_book(rpi_snapshot(),NOW*1000,'LONG',spec,
+                                backing_level=100.02)['rescued_from_wide']
+
+
+def test_rpi_rejects_stale_book_and_unverifiable_ordinary_depth():
+    spec=dict(ctVal=.1,lotSz=1,minSz=1,tickSz=.005)
+    with pytest.raises(ValueError,match='stale order book'):
+        compare_rpi_book(rpi_snapshot(),NOW*1000+4000,'LONG',spec,backing_level=99.5)
+    wrong=rpi_snapshot()
+    wrong['asks'][0][2]='11'
+    with pytest.raises(ValueError,match='invalid RPI level'):
+        compare_rpi_book(wrong,NOW*1000,'LONG',spec,backing_level=99.5)
+    truncated=rpi_snapshot()
+    truncated['asks'].pop()
+    with pytest.raises(ValueError,match='ordinary top of book not visible'):
+        compare_rpi_book(truncated,NOW*1000,'LONG',spec,backing_level=99.5)
+
+
+def test_stock_observer_archives_rpi_without_changing_normal_book_counts(tmp_path):
+    source=Source()
+    original=source.inventory
+
+    def inventory():
+        mapping,specs=original()
+        specs['AAA-X']['ctVal']=.1
+        return mapping,specs
+
+    source.inventory=inventory
+    source.rpi_book=lambda instrument:rpi_snapshot()
+    path=tmp_path/'observer.sqlite'
+    observer=StockStructureObserver(path,source=source,clock=lambda:NOW,
+                                   symbols=['AAAUSDT','BBBUSDT'])
+    result=observer.run()
+    assert result['status']=='complete' and result['native_candidates_within_spread']==1
+    assert result['rpi_books']['AAAUSDT']['rescued_from_wide']
+    saved=json.loads(observer.store.summary(PROFILE)['last']['summary'])
+    assert saved['rpi_books']==result['rpi_books']
 
 
 def test_freeze_and_closed_geometry_do_not_use_future_quotes_or_prices(tmp_path):
