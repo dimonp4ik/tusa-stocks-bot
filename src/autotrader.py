@@ -49,7 +49,7 @@ from config import (
 from src.db import (
     get_bot_state, set_bot_state, compare_and_set_bot_state,
     at_get_active_traders, at_get, at_set_balance,
-    at_create_entry_intent, at_mark_entry_submitting, at_release_unsent_entry,
+    at_create_entry_intent, at_resize_unsent_entry, at_mark_entry_submitting, at_release_unsent_entry,
     at_update_entry_intent_protection, at_activate_entry_intent,
     at_open_positions_for_signal, at_update_position_sl, at_record_market_close_attempt,
     at_close_position, at_all_open_positions, at_reduce_position_sz,
@@ -529,7 +529,7 @@ def _open_for_account_locked(
         return
 
     # Refresh executable depth after leverage setup; last-trade prices may be stale.
-    from src.execution_guard import (execution_quote_with_retry, order_book_snapshot,
+    from src.execution_guard import (execution_quote, execution_quote_with_retry, order_book_snapshot,
                                      SpreadLimitError, validate_book_freshness)
 
     def size_for_price(price):
@@ -612,6 +612,9 @@ def _open_for_account_locked(
             and _record_entry_equity(u, sig, inst_id, disp, latest_balance, state=risk_state) is None):
         at_close_position(intent_id, "ENTRY_LATE_RISK_REFUSED")
         return
+    initial_margin = margin
+    if latest_balance_ok and latest_balance > 0:
+        margin = _margin_for(u, latest_balance)
     if (not margin_ok or not latest_balance_ok or latest_balance <= 0
             or inst_id in latest_positions["inst_ids"]
             or not local_instruments.issubset(latest_positions["inst_ids"])
@@ -630,6 +633,29 @@ def _open_for_account_locked(
         _entry_skip(uid, sig, inst_id, "общий лимит OKX не подтверждён перед отправкой",
                     f"ℹ️ Автотрейдинг: {disp} пропущен — общий лимит OKX не подтверждён.")
         return
+    if margin != initial_margin:
+        try:
+            try:
+                validate_book_freshness(book, time.time()*1000)
+            except ValueError:
+                book = okx.get_order_book(inst_id, timeout=1.0)
+                book_observed_at = time.time()
+            quote = execution_quote(book, direction, None, time.time()*1000,
+                                    size_for_price=size_for_price)
+            validate_entry_quote(quote)
+            if (time.monotonic() - account_snapshot_started > _ACCOUNT_SNAPSHOT_MAX_AGE_SEC
+                    or (deadline_ms is not None and time.time()*1000 >= deadline_ms)):
+                raise ValueError("account snapshot or entry deadline expired during resize")
+            sz, px = quote.contracts, quote.average
+            if not at_resize_unsent_entry(intent_id, sz, px, margin):
+                raise ValueError("local intent is no longer available for resizing")
+        except Exception as exc:
+            at_release_unsent_entry(intent_id)
+            log.warning("autotrade entry resize refused %s: %s", inst_id, exc)
+            _entry_skip(uid, sig, inst_id, "новый размер позиции не прошёл проверку",
+                        f"ℹ️ Автотрейдинг: {disp} пропущен — не удалось подтвердить "
+                        "размер сделки по обновлённому балансу.")
+            return
     try:
         shared_claim = _shared_capacity.reserve(
             intent_id, account_key, inst_id, client_order_id, margin,

@@ -2663,6 +2663,17 @@ def at_create_entry_intent(signal_id: int, user_id: int, inst_id: str,
         return int(cur.lastrowid) if cur.rowcount == 1 else 0
 
 
+def at_resize_unsent_entry(pos_id: int, sz: float, entry_px: float, margin_usd: float) -> bool:
+    """Keep local intent sizing in sync with the last balance, before sharing it."""
+    with _conn() as c:
+        return c.execute(
+            "UPDATE autotrade_positions SET sz = ?, entry_px = ?, margin_usd = ? "
+            "WHERE id = ? AND status = 'ENTRY_PENDING' AND entry_submit_started_at = 0 "
+            "AND shared_claim_id IS NULL",
+            (sz, entry_px, margin_usd, pos_id),
+        ).rowcount == 1
+
+
 def at_mark_entry_submitting(
     pos_id: int, *, account_short_count: int | None = None,
     account_unknown_side_count: int | None = None,

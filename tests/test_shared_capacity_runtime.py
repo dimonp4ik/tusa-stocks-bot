@@ -42,6 +42,18 @@ def begin(runtime,pos_id):
     return cid['claim_id']
 
 
+def test_entry_resize_is_persisted_before_claim_and_refused_afterward(runtime):
+    pos_id = intent()
+    assert db.at_resize_unsent_entry(pos_id, .38, 100.01, 3.81)
+    with db._conn() as conn:
+        saved = conn.execute(
+            "SELECT sz, entry_px, margin_usd FROM autotrade_positions WHERE id = ?", (pos_id,),
+        ).fetchone()
+    assert tuple(saved) == (.38, 100.01, 3.81)
+    runtime.reserve(pos_id, account(), 'TEST-X', 'entry-1', 3.81, positions(), 128., runtime.clock())
+    assert not db.at_resize_unsent_entry(pos_id, .37, 100., 3.7)
+
+
 def test_lost_begin_response_leaves_claim_until_closed_unsent_reconciliation(runtime):
     pos_id=intent()
     real=runtime.transport.call

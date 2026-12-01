@@ -10,7 +10,7 @@ from src.shared_capacity_transport import CapacityUnavailable
 
 def entry_harness(prepare=True,reserve_error=False,begin_error=False,expire=False,
                   refresh_ask=None, *, native_direction=None, backing_level=None,
-                  submit_allowed=True, latest_equity=None):
+                  submit_allowed=True, latest_equity=None, resize_allowed=True):
     spec=dict(ctVal=1,lotSz=.001,minSz=.001,tickSz=.01)
     sig=dict(id=1,symbol='TEST',direction='LONG',entry_price=100,sl=98,tp1=102,tp2=110)
     if native_direction is not None:
@@ -53,6 +53,7 @@ def entry_harness(prepare=True,reserve_error=False,begin_error=False,expire=Fals
                 dict(ts=(wall[0]+4)*1000, bids=[[refresh_ask-.02,1000]], asks=[[refresh_ask,1000]]),
             ]
         create=stack.enter_context(patch.object(at,'at_create_entry_intent',return_value=91))
+        shared.resize = stack.enter_context(patch.object(at,'at_resize_unsent_entry',return_value=resize_allowed))
         mark=stack.enter_context(patch.object(at,'at_mark_entry_submitting',return_value=submit_allowed))
         shared.release_unsent=stack.enter_context(patch.object(at,'at_release_unsent_entry'))
         close=stack.enter_context(patch.object(at,'at_close_position'))
@@ -111,11 +112,24 @@ def test_new_loss_limit_breach_persists_and_closes_intent_before_reserving(lates
     assert json.loads(snapshot)['equity'] == latest_equity
 
 
-def test_small_equity_change_preserves_market_entry():
-    shared, create, mark, _, order = entry_harness(latest_equity=127.9)
+@pytest.mark.parametrize(('latest_equity', 'contracts'), [(127., .380), (127.9, .383), (129., .386)])
+def test_entry_quantity_and_shared_margin_use_latest_equity(latest_equity, contracts):
+    shared, create, mark, _, order = entry_harness(latest_equity=latest_equity)
     shared.reserve.assert_called_once()
     mark.assert_called_once()
-    assert order.call_args.args[3] == create.call_args.args[4] == .383
+    expected_margin = latest_equity*.03
+    assert create.call_args.args[4] == .383
+    assert shared.resize.call_args.args == pytest.approx((91, contracts, 100.01, expected_margin))
+    assert shared.reserve.call_args.args[4] == pytest.approx(expected_margin)
+    assert order.call_args.args[3] == contracts
+
+
+def test_resize_refusal_never_reserves_or_submits():
+    shared, _, mark, _, order = entry_harness(latest_equity=127., resize_allowed=False)
+    shared.release_unsent.assert_called_once_with(91)
+    shared.reserve.assert_not_called()
+    mark.assert_not_called()
+    order.assert_not_called()
 
 
 def test_stale_book_refresh_can_pass_with_the_same_reserved_quantity():
