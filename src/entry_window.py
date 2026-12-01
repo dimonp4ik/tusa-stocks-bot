@@ -5,7 +5,9 @@ from src.candle_evidence import bar_has_trade
 
 
 class EntryWindowUnavailable(ValueError):
-    pass
+    def __init__(self, reason, *, trailing_minute=False):
+        super().__init__(reason)
+        self.trailing_minute = trailing_minute
 
 
 def _near(a,b):
@@ -14,12 +16,18 @@ def _near(a,b):
 
 def checked_window(raw, start, end, step):
     rows={}
+    pending_tail = False
     for r in raw:
-        if not isinstance(r,(tuple,list)) or len(r)<9 or r[8]!='1':
+        if not isinstance(r,(tuple,list)) or len(r)<9:
             raise EntryWindowUnavailable('unconfirmed entry data')
         stamp=int(r[0])//1000
         if not start<=stamp<end or int(r[0])%1000 or (stamp-start)%step:
             raise EntryWindowUnavailable('entry data outside window')
+        if step==60 and stamp==end-step and r[8]=='0':
+            pending_tail = True
+            continue
+        if r[8]!='1':
+            raise EntryWindowUnavailable('unconfirmed entry data')
         o,h,l,c,contracts,base=(float(v) for v in r[1:7])
         if (not all(math.isfinite(v) for v in (o,h,l,c,contracts,base))
                 or min(o,h,l,c)<=0 or min(contracts,base)<0
@@ -29,9 +37,14 @@ def checked_window(raw, start, end, step):
         if stamp in rows and rows[stamp]!=value:
             raise EntryWindowUnavailable('conflicting entry data')
         rows[stamp]=value
-    if sorted(rows)!=list(range(start,end,step)):
-        raise EntryWindowUnavailable('incomplete entry data')
-    return [rows[t] for t in range(start,end,step)]
+    expected = list(range(start,end,step))
+    available = sorted(rows)
+    if pending_tail and end-step in rows:
+        raise EntryWindowUnavailable('conflicting entry data')
+    if available!=expected:
+        raise EntryWindowUnavailable('incomplete entry data', trailing_minute=(
+            step==60 and bool(expected) and available==expected[:-1]))
+    return [rows[t] for t in expected]
 
 
 def _seconds(raw, start):
@@ -135,7 +148,15 @@ def clip_native_entry_bar(frame, *, opened_at, bar_seconds, direction, sl, tp1, 
     first = int(opened_at//60)*60
     if covered <= first:
         raise EntryWindowUnavailable('entry minute still forming')
-    minutes = checked_window(load_minutes(bucket, covered), bucket, covered, 60)
+    try:
+        minutes = checked_window(load_minutes(bucket, covered), bucket, covered, 60)
+    except EntryWindowUnavailable as exc:
+        # The exchange can lag one minute at the polling boundary. Revalidate
+        # the contiguous prefix and never skip a gap before a later bar.
+        if not exc.trailing_minute or covered==expiry or covered-60<=first or i+1<len(frame['time']):
+            raise
+        covered -= 60
+        minutes = checked_window(load_minutes(bucket, covered), bucket, covered, 60)
     if covered == expiry and frame.get('confirmed', [False]*len(frame['time']))[i]:
         traded = [r for r in minutes if r[5]>0]
         if not traded:

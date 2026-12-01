@@ -1,6 +1,6 @@
 from unittest.mock import Mock
 import pytest
-from src.entry_window import clip_native_entry_minute,EntryWindowUnavailable
+from src.entry_window import clip_native_entry_bar,clip_native_entry_minute,EntryWindowUnavailable
 from src import binance_client as market
 
 
@@ -88,6 +88,47 @@ def test_forming_entry_minute_waits_without_loading_or_scoring_old_extrema():
         clip_native_entry_minute(original,opened_at=10.5,direction='LONG',sl=99,tp1=102,tp2=102,
             now=50,load_seconds=load,load_second_trades=load)
     load.assert_not_called()
+
+
+def test_strategy_prefix_handles_an_unconfirmed_tail_from_the_minute_loader(monkeypatch):
+    market.get_xperp_entry_minutes.cache_clear()
+    monkeypatch.setattr(market,'get_xperp_instruments',lambda:{'TEST':'TEST-X'})
+    end = 180
+    expected = [
+        ['0','100','100','100','100','1','1','0','1'],
+        ['60000','100','102','100','102','1','1','0','1'],
+    ]
+    newest = ['120000','102','102','98','98','1','1','0','0']
+    api = Mock(side_effect=[{'data':expected+[newest]},{'data':expected}])
+    monkeypatch.setattr(market,'_okx_get',api)
+    original = dict(time=[0],open=[100],high=[102],low=[98],close=[98],
+                    volume_contracts=[3],confirmed=[0])
+    try:
+        result = clip_native_entry_bar(original,opened_at=10.5,bar_seconds=900,direction='LONG',
+            sl=99,tp1=102,tp2=102,now=end,load_minutes=lambda s,e:market.get_xperp_entry_minutes('TESTUSDT',s,e),
+            load_seconds=Mock(side_effect=AssertionError),load_second_trades=Mock(side_effect=AssertionError))
+        assert result['time']==[0,60]
+        assert result['confirmed']==[0,0]
+        assert result['high']==[100,102] and result['low']==[100,100]
+        assert [x.args[1]['after'] for x in api.call_args_list]==['180000','120000']
+    finally:
+        market.get_xperp_entry_minutes.cache_clear()
+
+
+def test_strategy_prefix_never_uses_an_unconfirmed_interior_minute():
+    bars = [
+        ['0','100','100','100','100','1','1','0','1'],
+        ['60000','100','100','98','98','1','1','0','0'],
+        ['120000','98','103','98','103','1','1','0','1'],
+    ]
+    load = Mock(return_value=bars)
+    original = dict(time=[0],open=[100],high=[103],low=[98],close=[103],
+                    volume_contracts=[3],confirmed=[0])
+    with pytest.raises(EntryWindowUnavailable,match='unconfirmed'):
+        clip_native_entry_bar(original,opened_at=10.5,bar_seconds=900,direction='LONG',
+            sl=99,tp1=102,tp2=102,now=180,load_minutes=load,
+            load_seconds=Mock(side_effect=AssertionError),load_second_trades=Mock(side_effect=AssertionError))
+    load.assert_called_once_with(0,180)
 
 
 def test_public_trade_pagination_uses_trade_ids_after_timestamp_anchor(monkeypatch):
