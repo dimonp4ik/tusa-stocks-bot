@@ -40,12 +40,13 @@ def test_execution_rechecks_are_staggered_and_cannot_run_past_the_deadline():
     assert elapsed == pytest.approx([.2, .6])
 
 
-def test_wide_candidate_does_not_take_the_remaining_signal_slot():
+@pytest.mark.parametrize("paper", [False, True])
+def test_wide_candidate_does_not_take_the_remaining_signal_slot(paper):
     stock = hasattr(main, '_publish_stock_venue_candidates')
     publish = main._publish_stock_venue_candidates if stock else main._publish_venue_candidates
     source = 'stock_xperp_native_shadow' if stock else 'venue_shadow_profit_first_2r'
     candidates = [(dict(symbol=f'{s}USDT', direction='LONG', source=source,
-                        _shadow_only=False, strategy_entry_bar_ts=980.), i)
+                        _shadow_only=paper, strategy_entry_bar_ts=980.), i)
                   for i, s in enumerate(('BILL', 'LINK'), 1)]
     books = [book(80, 999_100), book(79, 999_200), book(2, 999_300)]
     with patch.object(main.time, 'time', return_value=1000.), \
@@ -55,13 +56,19 @@ def test_wide_candidate_does_not_take_the_remaining_signal_slot():
             patch.object(main, 'mark_setup_blocked') as blocked, \
             patch.object(main, 'mark_setup_sent') as sent, \
             patch.object(main, '_cache_signal'), \
-            patch.object(main._okx_trade, 'get_order_book', side_effect=books):
+            patch.object(main._okx_trade, 'get_order_book', side_effect=books) as order_book, \
+            patch.object(main.autotrader, 'open_positions_for_signal') as open_positions:
         if stock:
             with patch.object(main, 'is_earnings_blackout', return_value=(False, '')):
                 result = publish(candidates, instruments={'BILL': 'BILL-X', 'LINK': 'LINK-X'})
         else:
             result = publish(candidates, instruments={'BILL': 'BILL-X', 'LINK': 'LINK-X'})
     assert result == 1
+    assert order_book.call_count == 3
     blocked.assert_called_once_with(1, 'spread_at_publish')
     sent.assert_called_once_with(2)
     assert send.call_args.args[0]['symbol'] == 'LINKUSDT'
+    assert candidates[0][0]['_publication_book'][0].spread_bps > 5
+    assert candidates[1][0]['_publication_book'][0].spread_bps < 5
+    if paper:
+        open_positions.assert_not_called()

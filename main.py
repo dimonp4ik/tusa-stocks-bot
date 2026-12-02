@@ -4345,7 +4345,9 @@ def _publish_stock_venue_candidates(
                 and time.time() - float(entry_bar) > NATIVE_XPERP_MAX_SIGNAL_AGE_SECONDS):
             reject(setup_id, "stale_at_publish")
             continue
-        if instruments is not None and entry_bar and not analysis.get('_shadow_only', True):
+        # Native PAPER outcomes can qualify the route for LIVE. Give those
+        # signals the same publication checks, including during a forward pause.
+        if instruments is not None and entry_bar and (native or not analysis.get('_shadow_only', True)):
             from src.publication_book import publication_book
             symbol = analysis['symbol'].removesuffix('USDT')
             inst_id = instruments.get(symbol)
