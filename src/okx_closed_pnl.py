@@ -19,6 +19,14 @@ _PARTIAL_TYPES = {"1", "4"}
 _CLOSING = {"long": {"5", "100", "104", "112", "125"},
             "short": {"6", "101", "105", "113", "126"}}
 _CURRENCY = re.compile(r"[A-Z][A-Z0-9]{1,9}\Z")
+_FILTER_LABELS = {
+    "breakout": "Пробой",
+    "trend_pullback": "Откат по тренду",
+    "range_reversion": "Возврат в диапазон",
+    "stock_reversal_long": "Разворот вверх",
+    "stock_reversal_short": "Разворот вниз",
+    None: "Фильтр не определён",
+}
 _ACTIVE = set()
 _LOCK = threading.Lock()
 _LOG = logging.getLogger(__name__)
@@ -81,10 +89,10 @@ def _lifetime(row):
     return instrument, pos_id, opened, closed, side, direction, currency
 
 
-def _owns_lifetime(row, lifetime, fills, registered):
+def _owned_entry(row, lifetime, fills, registered):
     instrument, _, opened, closed, _, direction, _ = lifetime
     if row.get("mgnMode") != "isolated":
-        return False
+        return None
     opening_type = "3" if direction == "long" else "4"
     opening_side = "buy" if direction == "long" else "sell"
     entry_ids, order_ids = set(), set()
@@ -94,7 +102,7 @@ def _owns_lifetime(row, lifetime, fills, registered):
         side = executed["side"]
         size = _number(executed["fillSz"])
         if size <= 0:
-            return False
+            return None
         if kind == opening_type and side == opening_side and not closed_size:
             entry_ids.add(executed.get("clOrdId"))
             order_ids.add(executed.get("ordId"))
@@ -104,16 +112,18 @@ def _owns_lifetime(row, lifetime, fills, registered):
             closed_size += size
             remaining -= size
             if remaining < 0:
-                return False
+                return None
         else:
-            return False
+            return None
     if len(entry_ids) != 1 or len(order_ids) != 1 or not all(order_ids):
-        return False
+        return None
     client_id = next(iter(entry_ids))
-    if registered.get(client_id) != (instrument, direction.upper()):
-        return False
-    return (remaining == 0 and opened_size > 0 and opened_size == _number(row["openMaxPos"])
-            and closed_size == _number(row["closeTotalPos"]))
+    if registered.get(client_id, ())[:2] != (instrument, direction.upper()):
+        return None
+    if (remaining == 0 and opened_size > 0 and opened_size == _number(row["openMaxPos"])
+            and closed_size == _number(row["closeTotalPos"])):
+        return client_id
+    return None
 
 
 def reconcile(request, registered, *, now_ms):
@@ -149,14 +159,14 @@ def reconcile(request, registered, *, now_ms):
         return None
 
     account_result = dict(account=dict(account), positions=len(lifetimes), partial=ignored,
-                          bot={}, matched=0, attribution_available=False)
+                          bot={}, matched=0, by_filter={}, attribution_available=False)
     if not lifetimes:
         return dict(account_result, attribution_available=True)
     if not registered:
         return account_result
     try:
         minimum = now_ms - 89 * _DAY_MS
-        registered_markets = set(registered.values())
+        registered_markets = {value[:2] for value in registered.values()}
         possible = [(row, life, value) for row, life, value in lifetimes
                     if life[2]-_TOLERANCE_MS >= minimum
                     and (life[0], life[5].upper()) in registered_markets]
@@ -169,6 +179,7 @@ def reconcile(request, registered, *, now_ms):
                 raise ValueError("wrong market in execution history")
             grouped[fill["instId"], fill["posSide"]].append(fill)
         bot = defaultdict(Decimal)
+        filters = {}
         matched = 0
         used = set()
         for row, life, value in possible:
@@ -177,14 +188,20 @@ def reconcile(request, registered, *, now_ms):
                      if opened-_TOLERANCE_MS <= int(f["fillTime"]) <= min(closed+_TOLERANCE_MS, now_ms)]
             fills.sort(key=lambda f: (int(f["fillTime"]), int(f["billId"])))
             ids = {f["billId"] for f in fills}
-            if not _owns_lifetime(row, life, fills, registered):
+            entry_id = _owned_entry(row, life, fills, registered)
+            if entry_id is None:
                 continue
             if ids & used:
                 raise ValueError("one exchange fill matched two lifetimes")
             used.update(ids)
             matched += 1
             bot[currency] += value
-        return dict(account_result, bot=dict(bot), matched=matched, attribution_available=True)
+            identity = registered[entry_id]
+            key = identity[2] if len(identity) > 2 and identity[2] in _FILTER_LABELS else None
+            subgroup = filters.setdefault(key, {"count": 0, "net": defaultdict(Decimal)})
+            subgroup["count"] += 1
+            subgroup["net"][currency] += value
+        return dict(account_result, bot=dict(bot), matched=matched, by_filter=filters, attribution_available=True)
     except (ValueError, InvalidOperation, OverflowError, KeyError, TypeError):
         return account_result
 
@@ -203,6 +220,13 @@ def format_closed_pnl(report):
                  "*Общий счёт* — за этот период закрытых фьючерсных позиций нет.")
     if report["matched"]:
         lines.append(f"*Входы этого бота* — {amounts(report['bot'])} · позиций {report['matched']}")
+        details = [
+            f"{label} · {amounts(group['net'])} · позиций {group['count']}"
+            for key, label in _FILTER_LABELS.items()
+            if (group := report.get("by_filter", {}).get(key))
+        ]
+        if details:
+            lines.append("\n".join(details))
         lines.append("Результат этого бота уже входит в итог общего счёта.")
     elif count:
         lines.append("Результат входов этого бота пока не подтверждён исполнениями OKX.")

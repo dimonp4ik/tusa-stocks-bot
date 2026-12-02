@@ -2541,14 +2541,23 @@ def at_get(user_id: int) -> dict | None:
 
 
 def at_entry_order_identities(user_id: int) -> dict:
-    """Return this user's submitted client IDs for exchange PnL reconciliation."""
+    """Return submitted client IDs and verified local filter labels for this user."""
     with _conn() as c:
         rows = c.execute("""
-            SELECT client_order_id, inst_id, direction FROM autotrade_positions
-            WHERE user_id = ? AND client_order_id IS NOT NULL AND client_order_id != ''
-              AND entry_submit_started_at IS NOT NULL
+            SELECT p.client_order_id, p.inst_id, p.direction, s.source
+            FROM autotrade_positions p
+            LEFT JOIN signals s ON s.id = p.signal_id AND s.direction = p.direction
+            WHERE p.user_id = ? AND p.client_order_id IS NOT NULL AND p.client_order_id != ''
+              AND p.entry_submit_started_at > 0
         """, (user_id,)).fetchall()
-    return {row["client_order_id"]: (row["inst_id"], row["direction"]) for row in rows}
+    labels = {"LONG": "stock_reversal_long", "SHORT": "stock_reversal_short"}
+    return {
+        row["client_order_id"]: (
+            row["inst_id"], row["direction"],
+            labels.get(row["direction"]) if row["source"] == "stock_xperp_native_shadow" else None,
+        )
+        for row in rows
+    }
 
 
 def at_all_allowed() -> list:
