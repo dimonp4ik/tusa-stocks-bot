@@ -21,6 +21,7 @@ import sys
 import os
 from contextlib import contextmanager
 from src.decision_context import context_json
+from src.stock_xperp_native_shadow import STOP_FRACTION as NATIVE_STOCK_STOP_FRACTION
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from config import (
@@ -2234,7 +2235,7 @@ def get_route_live_readiness(source: str, window: int = 20,
     window = max(1, int(window))
     placeholders = ",".join("?" for _ in FINAL_STATUSES)
     query = (
-        "SELECT status, realized_r, direction, entry_price, sl FROM signals "
+        "SELECT status, realized_r, direction, entry_price, sl, strategy_runner_mode FROM signals "
         f"WHERE source = ? AND status IN ({placeholders}) "
         "AND closed_at IS NOT NULL AND closed_at <= ? "
         "ORDER BY closed_at DESC, id DESC LIMIT ?"
@@ -2267,6 +2268,14 @@ def get_route_live_readiness(source: str, window: int = 20,
                     or direction not in ('LONG', 'SHORT')
                     or (stop >= entry if direction == 'LONG' else stop <= entry)):
                 raise ValueError('invalid original stop geometry')
+            if source == 'stock_xperp_native_shadow' and row['strategy_runner_mode'] == 'single_target':
+                sign = 1 if direction == 'LONG' else -1
+                expected_stop = round(entry - sign * (entry * NATIVE_STOCK_STOP_FRACTION), 8)
+                # Legacy LIVE rows can have levels anchored to the prior close
+                # while entry_price records the market quote. Their outcome
+                # cannot validate the fixed-distance market strategy.
+                if not math.isclose(stop, expected_stop, rel_tol=1e-12, abs_tol=1e-8):
+                    raise ValueError('native stop differs from the market-entry contract')
             risk_fraction = abs(entry - stop) / entry
             weighted = rr * risk_fraction
             if not math.isfinite(weighted):

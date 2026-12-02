@@ -218,8 +218,11 @@ def send_signal(analysis: dict) -> bool:
 
     from config import LEVELS_FROM_STRUCTURE
     price = analysis["current_price"]
+    native_market = analysis.get("source") == "stock_xperp_native_shadow"
+    # Native fixed-distance brackets are defined from the current market price.
+    # Their closed-bar reference is retained for drift and backing-level checks.
     if (LEVELS_FROM_STRUCTURE and analysis.get("zone_entry_price")
-            and not analysis.get("_shadow_only")):
+            and not analysis.get("_shadow_only") and not native_market):
         price = float(analysis["zone_entry_price"])
     direction = analysis["direction"]
     atr       = analysis.get("atr", 0.0)
@@ -323,18 +326,29 @@ def send_signal(analysis: dict) -> bool:
 
     lev = lev_info["leverage"]
     premium_badge = "  💎 *PREMIUM*" if analysis.get("premium") else ""
+    if analysis.get("strategy_runner_mode") == "single_target":
+        targets = f"🎯 Цель: `{_format_price(tp2)}` · закрытие всей позиции\n"
+        returns_at_leverage = f"   Цель `+{lev_info['tp2_profit']:.0f}%`  SL `-{lev_info['sl_loss']:.0f}%`\n"
+    else:
+        targets = (
+            f"🎯 TP1:         `{_format_price(tp1)}`  → включаем трейлинг-стоп\n"
+            f"🎯 TP2:         `{_format_price(tp2)}`  → потолок всей позиции\n"
+        )
+        returns_at_leverage = (
+            f"   TP1 `+{lev_info['tp1_profit']:.0f}%`  TP2 `+{lev_info['tp2_profit']:.0f}%`  "
+            f"SL `-{lev_info['sl_loss']:.0f}%`\n"
+        )
     message = (
         f"{arrow} — *{_disp_sym(analysis['symbol'])}*{premium_badge}\n"
         f"━━━━━━━━━━━━━━━━━━━\n"
-        f"💰 Вход:        `{_format_price(price)}`\n"
+        f"💰 {'Вход по рынку' if native_market else 'Вход'}: `{_format_price(price)}`\n"
         f"{zone_range_line}"
         f"{drift_line}"
-        f"🎯 TP1:         `{_format_price(tp1)}`  → включаем трейлинг-стоп\n"
-        f"🎯 TP2:         `{_format_price(tp2)}`  → потолок всей позиции\n"
+        f"{targets}"
         f"❌ Стоп лосс:   `{_format_price(sl)}`\n"
         f"━━━━━━━━━━━━━━━━━━━\n"
         f"⚡ Плечо: *{lev}x*  ({lev_info['rating']})  🏦 OKX\n"
-        f"   TP1 `+{lev_info['tp1_profit']:.0f}%`  TP2 `+{lev_info['tp2_profit']:.0f}%`  SL `-{lev_info['sl_loss']:.0f}%`\n"
+        f"{returns_at_leverage}"
         f"   Ликвидация x{lev}: `{_format_price(lev_info['liq'])}`\n"
         f"━━━━━━━━━━━━━━━━━━━\n"
         f"📊 RSI: `{analysis['rsi']}`   📈 Объём: `{analysis['volume_ratio']}x`\n"

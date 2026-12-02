@@ -61,6 +61,19 @@ def test_invalid_stop_side_refuses_ready_window(database):
     assert not health['ready']
 
 
+def test_native_mixed_anchor_outcome_cannot_open_live(database):
+    for i in range(20):
+        insert(database, 1., stop=100.2 if i == 19 else 101., closed=i + 1, direction='SHORT')
+    with sqlite3.connect(database) as c:
+        c.execute("UPDATE signals SET strategy_runner_mode = 'single_target'")
+    health = db.get_route_live_readiness(SOURCE)
+    assert health['observed'] == 20 and health['missing_geometry'] == 1
+    assert not health['ready']
+    with sqlite3.connect(database) as c:
+        c.execute('UPDATE signals SET sl = 101 WHERE closed_at = 20')
+    assert db.get_route_live_readiness(SOURCE)['ready']
+
+
 def test_future_closures_are_not_current_evidence(database):
     for i in range(20):
         insert(database,-1.,closed=i+1)

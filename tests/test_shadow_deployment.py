@@ -145,6 +145,28 @@ class ShadowDeploymentTests(unittest.TestCase):
         self.assertIn("Вход по рынку: `100", sent[0])
         self.assertNotIn("Вход по рынку: `90", sent[0])
 
+    def test_native_stock_live_and_paper_persist_the_same_market_bracket(self):
+        analysis = {
+            "symbol": "SNDKUSDT", "direction": "SHORT", "decision": "SHORT",
+            "source": "stock_xperp_native_shadow", "entry_source": "MARKET",
+            "current_price": 93.8, "zone_entry_price": 93.0,
+            "atr": .938, "fixed_stop_atr": 1., "fixed_target_r": 2.5,
+            "strategy_runner_mode": "single_target", "strategy_tp1_close_frac": 1.,
+            "signals": ["Venue module native_xperp_quality_reversal"],
+            "rsi": 50, "volume_ratio": 1.,
+        }
+        with patch.object(config, "LEVELS_FROM_STRUCTURE", True), \
+             patch.object(notifier, "_send_message", return_value=True) as deliver, \
+             patch("src.db.log_signal", return_value=45) as persist:
+            for shadow in (True, False):
+                self.assertTrue(notifier.send_signal(dict(analysis, _shadow_only=shadow)))
+                record, tp1, tp2, sl = persist.call_args.args
+                self.assertEqual((record['current_price'], tp1, tp2, sl), (93.8, 91.455, 91.455, 94.738))
+                text, = deliver.call_args.args
+                self.assertIn("Вход по рынку: `93.8000`", text)
+                self.assertIn("Цель: `91.4550`", text)
+                self.assertNotIn("трейлинг", text)
+
     def test_session_helpers_exist(self):
         """The venue scan calls all three on a closed-market tick.
 
