@@ -187,10 +187,15 @@ def _execution_state_text() -> str:
                 return f"ПАУЗА НОВЫХ ВХОДОВ: {' · '.join(pauses)} · {forward}"
         return f"LIVE: реальные ордера доступны подключённым пользователям · {forward}"
     evidence = ""
-    if health.get('missing_outcomes') or health.get('missing_geometry'):
-        evidence = (f" · неподтверждённых исходов {health.get('missing_outcomes', 0)}, "
-                    f"некорректных уровней входа/стопа {health.get('missing_geometry', 0)}")
-    elif health['total_r'] > STOCK_LIVE_FORWARD_MIN_TOTAL_R and health.get('total_price_return', 1.) <= 1e-12:
+    missing_outcomes = health.get('missing_outcomes', 0)
+    missing_geometry = health.get('missing_geometry', 0)
+    if missing_outcomes or missing_geometry:
+        confirmed = health['resolved'] - missing_geometry
+        return ("ЗАЩИТНАЯ ПАУЗА: сигналы считаются в PAPER, реальные входы "
+                f"не открываются · корректные данные у {confirmed} из {health['window']} исходов"
+                f" · неподтверждённых исходов {missing_outcomes}, "
+                f"некорректных уровней входа/стопа {missing_geometry}")
+    if health['total_r'] > STOCK_LIVE_FORWARD_MIN_TOTAL_R and health.get('total_price_return', 1.) <= 1e-12:
         evidence = " · положительные R не подтверждены ценовым результатом модели"
     elif net_r is not None and health["resolved"] >= health["window"] and (
         net_r <= STOCK_LIVE_FORWARD_MIN_TOTAL_R + 1e-10
