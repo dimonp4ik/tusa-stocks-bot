@@ -58,6 +58,7 @@ def test_invalid_stop_side_refuses_ready_window(database):
     for i in range(20):insert(database,1.,stop=101. if i==19 else 99.,closed=i+1)
     health=db.get_route_live_readiness(SOURCE)
     assert health['resolved']==20 and health['missing_geometry']==1
+    assert sum(map(len, health['by_direction'].values())) == 19
     assert not health['ready']
 
 

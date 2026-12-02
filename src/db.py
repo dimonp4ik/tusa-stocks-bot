@@ -2247,6 +2247,7 @@ def get_route_live_readiness(source: str, window: int = 20,
     price_values = []
     net_values = []
     net_price_values = []
+    by_direction = {"LONG": [], "SHORT": []}
     missing_geometry = 0
     cost_rate = _round_trip_signal_cost_rate()
     valid_cost_model = all(math.isfinite(v) and v >= 0
@@ -2286,6 +2287,7 @@ def get_route_live_readiness(source: str, window: int = 20,
                 if math.isfinite(net_r) and math.isfinite(net_price):
                     net_values.append(net_r)
                     net_price_values.append(net_price)
+                    by_direction[direction].append((row['status'], net_r))
         except (TypeError, ValueError):
             missing_geometry += 1
     total_r = float(math.fsum(values))
@@ -2309,6 +2311,7 @@ def get_route_live_readiness(source: str, window: int = 20,
         "observed": len(rows),
         "missing_outcomes": missing_outcomes,
         "missing_geometry": missing_geometry,
+        "by_direction": by_direction,
         "wins": sum(v > 0 for v in values),
         "losses": sum(v < 0 for v in values),
         "flat": sum(v == 0 for v in values),

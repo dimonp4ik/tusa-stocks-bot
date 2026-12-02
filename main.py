@@ -73,7 +73,7 @@ from src.news_agent import get_daily_digest, get_day_events, generate_weekly_com
 from config import EXTENDED_SESSION_WINDOWS
 from src.market_hours import session_hours_between
 from src.r_model import blended_r
-from src.result_summary import format_results_message
+from src.result_summary import format_filter_result, format_results_message
 from src.backtest_integrity import simulate_exit
 from src.db import (
     init_db, get_open_signals, update_signal_status, get_stats, set_sl_xperp_only,
@@ -205,6 +205,22 @@ def _execution_state_text() -> str:
     return ("ЗАЩИТНАЯ ПАУЗА: сигналы считаются в PAPER, реальные входы "
             f"не открываются · PAPER {summary} · "
             f"{health['resolved']} из {health['window']} требуемых исходов{breakdown}{evidence}")
+
+
+def _stock_filter_results() -> str:
+    health = _stock_forward_health()
+    groups = health.get("by_direction")
+    if groups is None:
+        return "Статистика по фильтрам временно недоступна."
+    live = DEPLOYMENT_MODE == "live" and AUTOTRADE_ENABLED and health["ready"]
+    mode = "допущен в LIVE" if live else "PAPER"
+    priced = sum(len(trades) for trades in groups.values())
+    return "\n".join([
+        f"Разворот X-Perp · оценено {priced}/{health['observed']} последних закрытий"
+        " · модель после затрат",
+        format_filter_result("Разворот вверх", mode, groups["LONG"]),
+        format_filter_result("Разворот вниз", mode, groups["SHORT"]),
+    ])
 
 
 def _moderator_may(data: str) -> bool:
@@ -932,6 +948,7 @@ def status():
             f"{autotrader._shared_capacity.status_text()} "
             f"Persistent intent storage: {autotrader._shared_capacity.persistent_storage_ready()}. "
             f"Signal cache: {len(_signal_cache)} entries. {risk_text}{regime_text}"
+            f"{_stock_filter_results().replace(chr(10), ' | ')}. "
             f"{_structure_observer_status_text()}"
             f"{_liquid_mark_status_text()}"
             f"{_native_scan_status_text().replace(chr(10), ' | ')}"), 200
@@ -2341,9 +2358,10 @@ def _paper_results_text(user_id: int) -> str:
     today = get_stats(since_ts=midnight, **kwargs)
     week = get_stats(days=7, **kwargs)
     month = get_stats(days=30, **kwargs)
-    return format_results_message(
+    text = format_results_message(
         today, week, month, _riga_tz(), margin_pct, AUTOTRADE_LEVERAGE,
         configured=configured)
+    return text + "\n\n" + _stock_filter_results()
 
 
 def _send_paper_results(chat_id: int, user_id: int) -> None:
@@ -3040,6 +3058,7 @@ def webhook():
                "Нейросеть не принимает торговых решений.\n"
                f"{_execution_state_text()}.\n"
                f"{autotrader._shared_capacity.status_text()}\n\n"
+               f"{_stock_filter_results()}\n\n"
                f"🔎 {_native_scan_status_text()}")
 
     elif text == "🤖 автотрейдинг":

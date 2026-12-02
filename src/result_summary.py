@@ -2,10 +2,26 @@
 from __future__ import annotations
 
 from datetime import datetime
+from math import fsum
 
 
 def _signed(value: float, digits: int = 2) -> str:
     return f"{float(value):+.{digits}f}"
+
+
+def format_filter_result(label: str, mode: str, trades: list[tuple[str, float | None]]) -> str:
+    net = [r for _, r in trades if r is not None]
+    stops = sum(status in ("SL_HIT", "TP1_STOP") for status, _ in trades)
+    line = f"{label} · {mode} · закрыто {len(trades)}"
+    if not trades:
+        return line
+    line += f" · стопы {stops}"
+    if net:
+        win_rate = 100 * sum(r > 0 for r in net) / len(net)
+        line += f" · {win_rate:.0f}% в плюс · {fsum(net):+.2f}R"
+    if len(net) != len(trades):
+        line += f" · без оценки {len(trades) - len(net)}"
+    return line
 
 
 def _period_range(stats: dict, tz) -> str:
