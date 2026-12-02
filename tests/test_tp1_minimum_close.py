@@ -86,10 +86,13 @@ def test_one_flat_tp1_response_does_not_retire_the_position_or_cancel_its_stop()
     close.assert_not_called();cancel.assert_not_called()
 
 
-@pytest.mark.parametrize('actual_size,expected',[(5,2),(3,1),(1,1)])
+@pytest.mark.parametrize('actual_size,expected',[(5,2),(3,1),(1,1),(5,None)])
 def test_real_entry_uses_actual_fill_for_minimum_tp1_order(actual_size,expected):
     spec=dict(ctVal=1,lotSz=1,minSz=1,tickSz=.1)
     sig=dict(id=11,symbol='BTCUSDT',direction='LONG',entry_price=7.8,sl=7,tp1=8.5,tp2=10)
+    if expected is None:
+        sig.update(source='stock_xperp_native_shadow', strategy_runner_mode='single_target',
+                   strategy_entry_bar_ts=time.time(), _native_backing_level=7.7, tp2=sig['tp1'])
     messages=[]
     with ExitStack() as stack:
         for name,value in [('_creds_of',{'test':True}),('at_has_open_position',False),
@@ -106,8 +109,16 @@ def test_real_entry_uses_actual_fill_for_minimum_tp1_order(actual_size,expected)
             stack.enter_context(patch.object(at.okx,name,return_value=value))
         stack.enter_context(patch.object(at.okx,'get_position_size',side_effect=[(True,0),(True,actual_size)]))
         order=stack.enter_context(patch.object(at.okx,'place_tp1_partial',return_value=(True,'tp1-1')))
+        protection = at.okx.place_protection_oco
+        activate = at.at_activate_entry_intent
         at._open_for_user(dict(user_id=7,size_mode='percent',size_value=3,tp1_close_pct=50,tp1_minimum_close=1),
             sig,'BTC-USDT-SWAP','BTC')
-    assert order.call_args.args[-1]==expected
     assert messages
+    if expected is None:
+        order.assert_not_called()
+        assert protection.call_args.args[-1] == sig['tp2']
+        assert activate.call_args.kwargs['tp1_algo_id'] is None
+        assert 'По цели закрывается вся позиция' in messages[-1]
+        return
+    assert order.call_args.args[-1]==expected
     if actual_size==1:assert 'Остатка к TP2 не будет' in messages[-1]

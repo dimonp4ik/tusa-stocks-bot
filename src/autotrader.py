@@ -859,8 +859,12 @@ def _open_for_account_locked(
         close_pct = float(u.get("tp1_close_pct") or 0)
     except (TypeError, ValueError):
         close_pct = 0.0
-    tp1_line = "TP1 и трейлинг ведёт бот автоматически."
-    if close_pct > 0:
+    # The full-position OCO already owns the sole target. A separate TP1
+    # would compete with it at the same trigger price.
+    single_target = sig.get("strategy_runner_mode") == "single_target"
+    tp1_line = ("По цели закрывается вся позиция." if single_target else
+                "TP1 и трейлинг ведёт бот автоматически.")
+    if close_pct > 0 and not single_target:
         from src.tp1_plan import plan_tp1_close
         partial = plan_tp1_close(_pos_sz, close_pct, spec or {},
             ensure_minimum=bool(u.get('tp1_minimum_close')))
@@ -972,10 +976,11 @@ def _open_for_account_locked(
     _real_margin   = _real_notional / lev if lev else margin
     _px_line = (f"Вход: {okx._fmt_px(_fill_px)}" if _avg_px
                 else f"Вход: ~{px} _(биржа не отдала цену заливки)_")
+    target_label = "Цель" if single_target else "TP2"
     _dm(uid, (f"🤖 *Сделка открыта: {disp} {sig['direction']}*\n"
               f"Объём: {okx._fmt_sz(_pos_sz)} контр. (${_real_notional:.2f} позиция, "
               f"${_real_margin:.2f} маржа, {lev}x)\n"
-              f"{_px_line}\nSL: {sl_px}\nTP2: {tp_px}\n"
+              f"{_px_line}\nSL: {sl_px}\n{target_label}: {tp_px}\n"
               f"{tp1_line}"))
 
 
