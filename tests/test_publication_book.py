@@ -72,3 +72,25 @@ def test_wide_candidate_does_not_take_the_remaining_signal_slot(paper):
     assert candidates[1][0]['_publication_book'][0].spread_bps < 5
     if paper:
         open_positions.assert_not_called()
+
+
+@pytest.mark.parametrize("paper", [False, True])
+@pytest.mark.parametrize("direction,level", [("LONG", 100.02), ("SHORT", 99.98)])
+def test_native_book_price_must_respect_backing_level(paper, direction, level):
+    analysis = dict(symbol="MSTRUSDT", direction=direction, source="stock_xperp_native_shadow",
+                    _shadow_only=paper, strategy_entry_bar_ts=980., current_price=level,
+                    _decision_context=dict(direction=direction, backing_level=level))
+    with patch.object(main.time, "time", return_value=1000.), \
+            patch.object(main, "get_recent_signals", return_value=[]), \
+            patch.object(main, "is_earnings_blackout", return_value=(False, "")), \
+            patch.object(main, "send_signal") as send, \
+            patch.object(main, "mark_setup_blocked") as blocked, \
+            patch.object(main._okx_trade, "get_order_book", return_value=book(2, 999_100)), \
+            patch.object(main.autotrader, "open_positions_for_signal") as open_positions:
+        counts = {}
+        assert main._publish_stock_venue_candidates(
+            [(analysis, 1)], diagnostics=counts, instruments={"MSTR": "MSTR-X"}) == 0
+    assert counts == {"backing_level_at_publish": 1}
+    blocked.assert_called_once_with(1, "backing_level_at_publish")
+    send.assert_not_called()
+    open_positions.assert_not_called()

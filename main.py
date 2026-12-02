@@ -698,6 +698,7 @@ def _native_scan_status_text() -> str:
             "symbol_blocked": "блокировка символа",
             "duplicate_bar": "повтор свечи",
             "backing_level_crossed": "уровень пробит",
+            "backing_level_at_publish": "цена входа в стакане пробила опорный уровень",
             "cooldown": "кулдаун",
             "earnings_blackout": "отчётность",
             "rolling_hour_cap": "лимит за час",
@@ -4351,6 +4352,7 @@ def _publish_stock_venue_candidates(
             from src.publication_book import publication_book
             symbol = analysis['symbol'].removesuffix('USDT')
             inst_id = instruments.get(symbol)
+            snapshot = None
             if inst_id:
                 wide, snapshot, observed_at = publication_book(
                     lambda: _okx_trade.get_order_book(inst_id, timeout=1.0),
@@ -4365,6 +4367,14 @@ def _publish_stock_venue_candidates(
                 reason = 'stale_at_publish' if late else 'spread_at_publish'
                 reject(setup_id, reason)
                 continue
+            context = analysis.get("_decision_context")
+            if native and snapshot is not None and context is not None:
+                # The last trade can still be within the setup while the side
+                # available to a market order has already crossed the level.
+                executable = snapshot.best_ask if direction == "LONG" else snapshot.best_bid
+                if not backing_level_allows_entry(context, executable):
+                    reject(setup_id, "backing_level_at_publish")
+                    continue
         if not send_signal(analysis):
             reject(setup_id, "send_failed")
             continue

@@ -58,6 +58,8 @@ class OrderBookSnapshot:
     spread_bps: float
     depth_usd: float
     imbalance: float
+    best_bid: float
+    best_ask: float
 
 
 def order_book_snapshot(book, contract_value):
@@ -96,6 +98,8 @@ def order_book_snapshot(book, contract_value):
         spread_bps=(ask - bid) / midpoint * 10_000.0,
         depth_usd=total,
         imbalance=(bid_usd - ask_usd) / total,
+        best_bid=bid,
+        best_ask=ask,
     )
 
 
