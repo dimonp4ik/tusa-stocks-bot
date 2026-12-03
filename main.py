@@ -59,6 +59,7 @@ from src.stock_xperp_native_shadow import (
     SHORT_MIN_BASKET_TREND as NATIVE_XPERP_SHORT_MIN_BASKET_TREND,
     PREMARKET_REGIME_MAX_BASKET_TREND_64,
     PREMARKET_REGIME_MAX_LIQUID_UNIVERSE_RATIO,
+    STOP_FRACTION as NATIVE_STOCK_STOP_FRACTION,
     backing_level_allows_entry, native_shadow_setups,
     new_york_calendar_day,
 )
@@ -99,7 +100,7 @@ from src.db import (
 from src import autotrader
 from src.keystore import keystore_ready, encrypt_secret
 from src import okx_trader as _okx_trade
-from src.execution_guard import order_book_snapshot
+from src.execution_guard import MAX_ENTRY_SPREAD, order_book_snapshot
 from config import ADMIN_IDS, AUTOTRADE_CONTACT
 
 # ── Admin helpers ─────────────────────────────────────────────────────────────
@@ -699,6 +700,9 @@ def _native_scan_status_text() -> str:
             "duplicate_bar": "повтор свечи",
             "backing_level_crossed": "уровень пробит",
             "backing_level_at_publish": "цена входа в стакане пробила опорный уровень",
+            "book_unconfirmed_at_publish": "нет свежей котировки для входа",
+            "spread_at_publish": "спред в стакане выше допуска",
+            "stale_at_publish": "истекло время входа",
             "cooldown": "кулдаун",
             "earnings_blackout": "отчётность",
             "rolling_hour_cap": "лимит за час",
@@ -4210,7 +4214,7 @@ def _native_xperp_analysis(setup: dict, market_price: float) -> dict:
         "counter": "A cross-sectional extreme can continue before reverting",
         "current_price": price,
         "market_price": price,
-        "atr": price * .01,
+        "atr": price * NATIVE_STOCK_STOP_FRACTION,
         "fixed_stop_atr": 1.0,
         "fixed_target_r": target_r,
         "entry_source": "MARKET",
@@ -4368,14 +4372,20 @@ def _publish_stock_venue_candidates(
                 reason = 'stale_at_publish' if late else 'spread_at_publish'
                 reject(setup_id, reason)
                 continue
-            context = analysis.get("_decision_context")
-            if native and snapshot is not None and context is not None:
-                # The last trade can still be within the setup while the side
-                # available to a market order has already crossed the level.
+            if native:
+                # PAPER counts toward live readiness. A ticker print, stale
+                # book, or still-wide snapshot cannot price a new entry.
+                if snapshot is None or snapshot.spread_bps > MAX_ENTRY_SPREAD * 10_000:
+                    reject(setup_id, "book_unconfirmed_at_publish")
+                    continue
                 executable = snapshot.best_ask if direction == "LONG" else snapshot.best_bid
-                if not backing_level_allows_entry(context, executable):
+                context = analysis.get("_decision_context")
+                if context is not None and not backing_level_allows_entry(context, executable):
                     reject(setup_id, "backing_level_at_publish")
                     continue
+                analysis.update(current_price=executable, market_price=executable,
+                                entry_low=executable, entry_high=executable,
+                                atr=executable * NATIVE_STOCK_STOP_FRACTION)
         if not send_signal(analysis):
             reject(setup_id, "send_failed")
             continue

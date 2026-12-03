@@ -94,3 +94,52 @@ def test_native_book_price_must_respect_backing_level(paper, direction, level):
     blocked.assert_called_once_with(1, "backing_level_at_publish")
     send.assert_not_called()
     open_positions.assert_not_called()
+
+
+@pytest.mark.parametrize("paper", [False, True])
+@pytest.mark.parametrize("direction,level,side", [("LONG", 99., 1), ("SHORT", 101., -1)])
+def test_native_entry_and_bracket_use_the_executable_book_side(paper, direction, level, side):
+    from src.telegram_notifier import bracket_for_analysis
+
+    analysis = dict(symbol="MSTRUSDT", direction=direction, source="stock_xperp_native_shadow",
+                    _shadow_only=paper, strategy_entry_bar_ts=980., current_price=100.25,
+                    zone_entry_price=100., fixed_stop_atr=1., fixed_target_r=2.5,
+                    _decision_context=dict(direction=direction, backing_level=level))
+    with patch.object(main.time, "time", return_value=1000.), \
+            patch.object(main, "get_recent_signals", return_value=[]), \
+            patch.object(main, "is_earnings_blackout", return_value=(False, "")), \
+            patch.object(main, "mark_setup_sent"), \
+            patch.object(main, "_cache_signal"), \
+            patch.object(main, "send_signal", return_value=True) as send, \
+            patch.object(main._okx_trade, "get_order_book", return_value=book(2, 999_100)):
+        assert main._publish_stock_venue_candidates(
+            [(analysis, 1)], instruments={"MSTR": "MSTR-X"}) == 1
+
+    msg = send.call_args.args[0]
+    entry = 100. + .01 * side
+    risk = entry * main.NATIVE_STOCK_STOP_FRACTION
+    assert msg["current_price"] == msg["market_price"] == msg["entry_low"] == msg["entry_high"] == entry
+    assert msg["zone_entry_price"] == 100.
+    assert bracket_for_analysis(msg, entry) == pytest.approx((entry + side * risk * 2.5,
+                                                             entry + side * risk * 2.5,
+                                                             entry - side * risk))
+
+
+@pytest.mark.parametrize("paper", [False, True])
+@pytest.mark.parametrize("snapshot", [None, book(2, 10), book(80, 999_100)])
+def test_native_missing_fresh_executable_quote_cannot_record_a_trade(paper, snapshot):
+    analysis = dict(symbol="MSTRUSDT", direction="LONG", source="stock_xperp_native_shadow",
+                    _shadow_only=paper, strategy_entry_bar_ts=980., current_price=100.)
+    with patch.object(main.time, "time", return_value=1000.), \
+            patch.object(main, "get_recent_signals", return_value=[]), \
+            patch.object(main, "is_earnings_blackout", return_value=(False, "")), \
+            patch.object(main, "send_signal") as send, \
+            patch.object(main, "mark_setup_blocked") as blocked, \
+            patch.object(main._okx_trade, "get_order_book", return_value=snapshot):
+        counts = {}
+        assert main._publish_stock_venue_candidates(
+            [(analysis, 1)], diagnostics=counts, instruments={"MSTR": "MSTR-X"}) == 0
+
+    assert counts == {"book_unconfirmed_at_publish": 1}
+    blocked.assert_called_once_with(1, "book_unconfirmed_at_publish")
+    send.assert_not_called()
