@@ -14,6 +14,17 @@ from src.shared_capacity_transport import from_environment,register_capacity_api
 
 log=logging.getLogger(__name__)
 
+_ADMISSION_REFUSALS = frozenset({
+    "coordinator_not_ready", "existing_intent", "instrument_occupied", "instrument_already_visible",
+    "position_limit", "margin_limit", "service_position_limit", "reservation_unavailable",
+})
+
+
+class ReservationRefused(CapacityError):
+    def __init__(self, reason):
+        self.reason = reason if isinstance(reason, str) and reason in _ADMISSION_REFUSALS else "unavailable"
+        super().__init__(f"shared admission refused ({self.reason})")
+
 
 def opaque(value):
     if not isinstance(value,str) or re.fullmatch('[0-9a-f]{32}',value) is None:
@@ -164,7 +175,10 @@ class SharedCapacityRuntime:
                              'current broker snapshot remains mandatory',legacy_unbound,self.owner)
                 self.legacy_unbound_count=legacy_unbound
                 self.last_sync=self.clock();self.error=None
-                closed=[r for r in db.at_shared_positions() if r['status']=='CLOSED'] if reconcile else []
+                closed = [
+                    r for r in db.at_shared_positions()
+                    if r['status'] == 'CLOSED' and self._close_proof_due(r, self.last_sync)
+                ] if reconcile else []
                 if closed:
                     start=self.cursor%len(closed)
                     ordered=closed[start:]+closed[:start]
@@ -196,19 +210,21 @@ class SharedCapacityRuntime:
             except Exception as exc:
                 log.warning('shared close proof deferred for %s (%s)',self.owner,type(exc).__name__)
 
+    @staticmethod
+    def _close_proof_due(row, now):
+        if row.get('entry_submit_started_at') == 0:
+            return True
+        # A legacy record without an order ID needs separate evidence. A
+        # too-young order stays reserved until the minimum age is reached.
+        return bool(row.get('client_order_id')) and now - float(row.get('opened_at') or now) >= 90
+
     def _release_closed(self,row,credentials):
         epoch,claim_id=row.get('shared_epoch'),row.get('shared_claim_id')
-        if epoch!=self.epoch or not claim_id:
+        if epoch!=self.epoch or not claim_id or not self._close_proof_due(row, self.clock()):
             return
         if row.get('entry_submit_started_at')==0:
             evidence=dict(kind='never_submitted',local_status='CLOSED',submit_started_at=0)
         else:
-            if self.clock()-float(row.get('opened_at') or self.clock())<90:
-                return
-            if not row.get('client_order_id'):
-                # A legacy record without an entry-order id needs an explicit
-                # audit, not an invented terminal order or automatic expiry.
-                return
             user=db.at_get(row['user_id']);creds=credentials(user) if user else None
             if not creds:
                 return
@@ -271,7 +287,7 @@ class SharedCapacityRuntime:
             claim=dict(account=account,instrument=instrument,intent=intent,margin=margin),
             snapshot=self._snapshot(positions,equity,captured_at)))
         if answer.get('allowed') is not True:
-            raise CapacityError('shared reservation refused')
+            raise ReservationRefused(answer.get('reason'))
         claim_id=opaque(answer.get('claim_id'))
         identity=dict(owner=self.owner,account=account,instrument=instrument,intent=intent)
         if (answer.get('epoch')!=self.epoch or answer.get('state')!='RESERVED'
@@ -290,6 +306,8 @@ class SharedCapacityRuntime:
         answer=self.transport.call('begin',dict(owner=self.owner,epoch=self.epoch,claim_id=claim_id,
             identity=claim.get('identity'),
             snapshot=self._snapshot(positions,equity,captured_at)))
-        if (answer.get('allowed') is not True or answer.get('claim_id')!=claim_id
-                or answer.get('epoch')!=self.epoch or answer.get('state')!='SUBMITTING'):
+        if answer.get('allowed') is not True:
+            raise ReservationRefused(answer.get('reason'))
+        if (answer.get('claim_id')!=claim_id or answer.get('epoch')!=self.epoch
+                or answer.get('state')!='SUBMITTING'):
             raise CapacityError('shared submission refused')

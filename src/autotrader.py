@@ -66,7 +66,7 @@ from src.drawdown_recovery import (
     checked_equity_guard, drawdown_reset_version, failed_equity_check, manual_reset_equity_guard,
 )
 from src import okx_trader as okx
-from src.shared_capacity_runtime import SharedCapacityRuntime
+from src.shared_capacity_runtime import ReservationRefused, SharedCapacityRuntime
 from src.binance_client import get_xperp_instruments
 
 log = logging.getLogger(__name__)
@@ -663,11 +663,21 @@ def _open_for_account_locked(
             latest_positions, min(balance, latest_balance), account_snapshot_at)
         _shared_capacity.begin(shared_claim, latest_positions,
                                min(balance, latest_balance), account_snapshot_at)
-    except Exception:
+    except Exception as exc:
         at_close_position(intent_id, "ENTRY_SHARED_REFUSED")
-        _entry_skip(uid, sig, inst_id, "shared account reservation refused",
-                    f"⏸ Автотрейдинг: {disp} пропущен — общая бронь входа "
-                    "не подтверждена. Ордер не отправлен.")
+        reason = exc.reason if isinstance(exc, ReservationRefused) else "unavailable"
+        detail = {
+            "instrument_occupied": "по инструменту уже есть позиция или бронь",
+            "instrument_already_visible": "позиция по инструменту уже видна на OKX",
+            "position_limit": "достигнут лимит позиций на общем счёте",
+            "margin_limit": "достигнут лимит маржи на общем счёте",
+            "service_position_limit": "достигнут лимит позиций этого бота",
+            "coordinator_not_ready": "синхронизация общей брони ещё не подтверждена",
+            "existing_intent": "этот вход уже зарегистрирован",
+            "reservation_unavailable": "срок брони входа истёк или бронь стала недоступна",
+        }.get(reason, "общая бронь входа не подтверждена")
+        _entry_skip(uid, sig, inst_id, f"shared account reservation refused ({reason})",
+                    f"⏸ Автотрейдинг: {disp} пропущен — {detail}. Ордер не отправлен.")
         return
     if _shared_capacity.enabled and (
             time.monotonic() - account_snapshot_started > _ACCOUNT_SNAPSHOT_MAX_AGE_SEC

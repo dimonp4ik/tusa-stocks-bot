@@ -6,7 +6,7 @@ import pytest
 from src import db,okx_trader as okx
 from src.shared_capacity_store import CapacityStore,CapacityError
 from src.shared_capacity_transport import LocalCapacityTransport,CapacityUnavailable
-from src.shared_capacity_runtime import SharedCapacityRuntime
+from src.shared_capacity_runtime import ReservationRefused, SharedCapacityRuntime
 
 
 @pytest.fixture
@@ -94,6 +94,41 @@ def test_submitted_closed_claim_is_retained_until_terminal_order_and_two_flat_re
     pending.assert_called_once_with({'test':True},inst_id='TEST-X')
     assert runtime.transport.store.status()['active_claims']==0
     assert db.at_shared_positions()==[]
+
+
+def test_close_proof_batch_does_not_spend_slots_on_too_recent_orders(runtime):
+    intents = []
+    for i in range(3):
+        symbol = f"TEST{i}-X"
+        client = f"entry-{i}"
+        pos = db.at_create_entry_intent(i + 1, 7, symbol, "LONG", 1., 100., 3., 99.,
+                                       client, account_key=account())
+        claim = runtime.reserve(pos, account(), symbol, client, 3., positions(), 100., runtime.clock())
+        runtime.begin(claim, positions(), 100., runtime.clock())
+        assert db.at_mark_entry_submitting(pos)
+        db.at_close_position(pos, "EXCHANGE_CLOSED")
+        intents.append(pos)
+    with db._conn() as conn:
+        conn.execute("UPDATE autotrade_positions SET opened_at = ? WHERE id = ?",
+                     (runtime.clock() - 91, intents[-1]))
+    with patch.object(runtime, "_release_closed") as verify:
+        runtime.maintenance(lambda _: {"test": True})
+    verify.assert_called_once()
+    assert verify.call_args.args[0]["id"] == intents[-1]
+    assert runtime.transport.store.status()["active_claims"] == 3
+
+
+def test_account_refusal_preserves_known_reason_and_hides_unknown_reply(runtime):
+    pos_id = intent()
+    begin(runtime, pos_id)
+    with pytest.raises(ReservationRefused) as refused:
+        runtime.reserve(999, account(), "TEST-X", "entry-2", 3., positions(), 100., runtime.clock())
+    assert refused.value.reason == "instrument_occupied"
+    with patch.object(runtime.transport, "call", return_value={"allowed": False, "reason": "arbitrary response"}):
+        with pytest.raises(ReservationRefused) as unknown:
+            runtime.reserve(999, account(), "TEST-X", "entry-2", 3., positions(), 100., runtime.clock())
+    assert unknown.value.reason == "unavailable"
+    assert "arbitrary response" not in str(unknown.value)
 
 
 @pytest.mark.parametrize('pending,released',[
