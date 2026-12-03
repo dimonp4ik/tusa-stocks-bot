@@ -1,3 +1,4 @@
+from datetime import datetime
 from unittest.mock import Mock, patch
 
 import pytest
@@ -78,3 +79,35 @@ def test_calendar_failure_preserves_previous_reporters_and_retries_after_short_t
         clock[0] += 2
         assert earnings._reporters_on(day) == {"NVDA"}
         assert get.call_count == 2
+
+
+def test_prefetches_three_dates_early_without_reducing_scan_cache_validity():
+    earnings._cache.clear()
+    clock = 1000 + earnings._REFRESH_TTL + 1
+    earnings._cache["2026-10-31"] = (1000, {"AAPL"}, True)
+    actual_now = datetime(2026, 10, 31, 23, 58, tzinfo=earnings._ET)
+    with (patch.object(earnings.time, "time", return_value=clock),
+          patch.object(earnings, "datetime", wraps=datetime) as calendar_clock,
+          patch.object(earnings.requests, "get", side_effect=[
+              nasdaq_response([{"symbol": "AAPL"}]),
+              nasdaq_response([{"symbol": "NVDA"}], day="Sun, Nov 1, 2026"),
+              nasdaq_response([], day="Mon, Nov 2, 2026"),
+          ]) as get):
+        calendar_clock.now.return_value = actual_now
+        assert earnings.is_earnings_blackout("AAPLUSDT")[0]
+        get.assert_not_called()
+        earnings.prefetch_earnings_calendar()
+        assert [c.kwargs["params"]["date"] for c in get.call_args_list] == [
+            "2026-10-31", "2026-11-01", "2026-11-02"]
+        assert earnings.is_earnings_blackout("NVDAUSDC")[0]
+        assert earnings.earnings_calendar_status().endswith("2/2")
+        calendar_clock.now.return_value = datetime(2026, 11, 1, 0, 1, tzinfo=earnings._ET)
+        assert earnings.earnings_calendar_status().endswith("2/2")
+        assert earnings.is_earnings_blackout("NVDAUSDC")[0]
+        assert get.call_count == 3
+
+
+def test_soxs_is_an_etf_and_does_not_query_the_company_calendar():
+    with patch.object(earnings, "_reporters_on") as reporters:
+        assert earnings.is_earnings_blackout("SOXSUSDT") == (False, "")
+    reporters.assert_not_called()

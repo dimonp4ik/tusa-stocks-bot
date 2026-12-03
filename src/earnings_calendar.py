@@ -43,12 +43,14 @@ _NON_EQUITY_BASES = {
     "QQQ",    # Invesco QQQ Trust
     "EWY",    # iShares MSCI South Korea ETF
     "SOXL",   # Direxion Daily Semiconductor Bull 3X ETF
+    "SOXS",   # Direxion Daily Semiconductor Bear 3X ETF
     "DRAM",   # Roundhill Memory ETF
     "XAU", "XAG", "CL", "BZ",   # gold, silver, WTI, Brent
 }
 
 _CACHE_TTL = 6 * 3600
 _FAILURE_TTL = 5 * 60
+_REFRESH_TTL = _CACHE_TTL - 10 * 60
 # date_str -> (fetched_at, {symbols}, successful_fetch). A short negative
 # cache prevents one Nasdaq outage from adding two HTTP timeouts per candidate.
 _cache: dict[str, tuple[float, set, bool]] = {}
@@ -62,7 +64,7 @@ def _base_of(symbol: str) -> str:
     return s
 
 
-def _reporters_on(date_str: str) -> set:
+def _reporters_on(date_str: str, *, refresh: bool = False) -> set:
     """Set of US tickers reporting on date_str, with stale fallback on errors."""
     now = time.time()
     hit = _cache.get(date_str)
@@ -70,7 +72,7 @@ def _reporters_on(date_str: str) -> set:
     # Railway deployment starts a fresh process, but this avoids a rare scan
     # failure when a developer reloads only this module locally.
     successful = bool(hit and len(hit) >= 3 and hit[2])
-    ttl = _CACHE_TTL if successful else _FAILURE_TTL
+    ttl = (_REFRESH_TTL if refresh else _CACHE_TTL) if successful else _FAILURE_TTL
     if hit and now - hit[0] < ttl:
         return hit[1]
     try:
@@ -110,6 +112,25 @@ def _reporters_on(date_str: str) -> set:
         symbols = stale[1] if stale else set()
         _cache[date_str] = (now, symbols, False)
         return symbols
+
+
+def prefetch_earnings_calendar() -> None:
+    """Fetch before the scan needs a date, including the next ET rollover."""
+    today = datetime.now(_ET).date()
+    for offset in range(3):
+        _reporters_on((today + timedelta(days=offset)).isoformat(), refresh=True)
+
+
+def earnings_calendar_status() -> str:
+    """Expose freshness without performing a network request."""
+    today = datetime.now(_ET).date()
+    now = time.time()
+    fresh = 0
+    for day in (today, today + timedelta(days=1)):
+        sample = _cache.get(day.isoformat())
+        if sample and len(sample) >= 3 and sample[2] and 0 <= now - sample[0] < _CACHE_TTL:
+            fresh += 1
+    return f"Календарь отчётности США · актуальных дат {fresh}/2"
 
 
 def is_earnings_blackout(symbol: str) -> tuple[bool, str]:
