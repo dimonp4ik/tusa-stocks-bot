@@ -17,6 +17,27 @@ def test_execution_book_keeps_observation_time_before_later_fill_write(tmp_path,
         assert c.execute('SELECT book_observed_ts FROM setup_log WHERE id=?',(setup,)).fetchone()[0]==150.
 
 
+def test_setup_report_shows_published_bracket_without_losing_candidate_levels(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "audit.db"))
+    db.init_db()
+    candidate = dict(symbol="TEST", direction="LONG", current_price=100.,
+                     source="stock_xperp_native_shadow", atr=1., fixed_stop_atr=1., fixed_target_r=2.5)
+    setup = db.log_setup_candidate(candidate)
+    skipped = db.log_setup_candidate(dict(candidate, symbol="SKIPPED"))
+    signal = db.log_signal(dict(candidate, current_price=101.), 103.525, 103.525, 99.99)
+    db.link_setup_to_signal(setup, signal)
+    db.update_signal_status(signal, "SL_HIT", exit_price=99.99, realized_r=-1.)
+
+    rows = {r["id"]: r for r in db.get_all_setups_since(0)}
+    assert rows[setup]["entry_price"] == 100.
+    assert rows[setup]["sl"] == 99.
+    assert rows[setup]["published_entry_price"] == 101.
+    assert rows[setup]["published_sl"] == 99.99
+    assert rows[setup]["published_tp1"] == rows[setup]["published_tp2"] == 103.525
+    assert rows[setup]["published_at"] <= rows[setup]["published_closed_at"]
+    assert rows[skipped]["published_entry_price"] is None
+
+
 def test_first_execution_book_snapshot_is_stable():
     conn = sqlite3.connect(":memory:")
     conn.execute("""

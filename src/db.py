@@ -1619,10 +1619,14 @@ def get_skew_response_stats(since_ts: float) -> list:
 
 
 def get_all_setups_since(since_ts: float) -> list:
-    """Every logged setup since a cutoff, raw — for the full-report CSV dump."""
+    """Keep candidate geometry and the linked signal's publication levels in the report."""
     with _conn() as c:
         rows = c.execute(
-            "SELECT * FROM setup_log WHERE ts >= ? ORDER BY ts ASC", (since_ts,)
+            """SELECT q.*, s.entry_price AS published_entry_price, s.sl AS published_sl,
+                      s.tp1 AS published_tp1, s.tp2 AS published_tp2,
+                      s.opened_at AS published_at, s.closed_at AS published_closed_at
+                 FROM setup_log AS q LEFT JOIN signals AS s ON s.id = q.signal_id
+                WHERE q.ts >= ? ORDER BY q.ts ASC, q.id ASC""", (since_ts,)
         ).fetchall()
     return [dict(r) for r in rows]
 
