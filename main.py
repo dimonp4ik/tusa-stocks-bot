@@ -733,13 +733,18 @@ def _native_scan_status_text() -> str:
         for item in recent_rows:
             block = str(item.get("block_reason") or "")
             sent = bool(int(item.get("sent") or 0))
-            state = ("отправлен" if sent
-                     else reject_names.get(block, block or "ожидает"))
+            if sent:
+                state = "сигнал опубликован"
+            elif block:
+                state = f"вход пропущен · {reject_names.get(block, block)}"
+            else:
+                state = "ожидает решения"
             if (repeated_bar and signal_bar is not None and item.get("signal_bar_ts") == signal_bar
                     and block and not sent and 0 < float(item.get("ts") or 0) < scanned_at):
                 state = f"предыдущая проверка · {state}"
             if int(item.get("resolved") or 0):
-                state += f"/{item.get('outcome') or 'закрыт'}"
+                outcome = item.get("outcome") or "закрыт"
+                state += f" · модель сигнала {outcome}" if sent else f" · модель пропущенного входа {outcome}"
             recent_parts.append(
                 f"{item.get('symbol', '?')} {item.get('direction', '?')} {state}")
         recent_text = ("\nПоследние решения: " + "; ".join(recent_parts)

@@ -385,6 +385,10 @@ def test_native_status_explains_recent_decisions_and_open_rows():
         "source": "stock_xperp_native_shadow", "sent": 0,
         "ts": 2_000_000_001.0, "signal_bar_ts": 1_999_999_100.0,
         "block_reason": "cooldown",
+    }, {
+        "symbol": "SENTUSDT", "direction": "LONG",
+        "source": "stock_xperp_native_shadow", "sent": 1,
+        "ts": 2_000_000_002.0, "resolved": 1, "outcome": "TP2",
     }]
     with patch.object(main.time, "time", return_value=2_000_000_060.0), \
             patch.object(main, "get_bot_state", return_value=json.dumps(audit)), \
@@ -416,8 +420,10 @@ def test_native_status_explains_recent_decisions_and_open_rows():
         text = main._native_scan_status_text()
     assert "повтор свечи 1" in text
     assert "OPENUSDT LONG OPEN 0.0ч stock_xperp_native_shadow" in text
-    assert "TESTUSDT SHORT предыдущая проверка · спред в стакане выше допуска/SL" in text
-    assert "CURRENTUSDT LONG кулдаун" in text
+    assert ("TESTUSDT SHORT предыдущая проверка · вход пропущен · спред в стакане выше допуска"
+            " · модель пропущенного входа SL") in text
+    assert "CURRENTUSDT LONG вход пропущен · кулдаун" in text
+    assert "SENTUSDT LONG сигнал опубликован · модель сигнала TP2" in text
     assert "Закрыто 24ч: SL_HIT 1, TP2_HIT 1" in text
     assert "итог +1.00R · прибыльных 1/2 (WR 50.0%)" in text
     assert "STOPUSDT SHORT SL_HIT -1.00R 1.0ч" in text
