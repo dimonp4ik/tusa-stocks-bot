@@ -679,9 +679,11 @@ def _native_scan_status_text() -> str:
         row = json.loads(get_bot_state("native_scan_audit") or "{}")
         if not row:
             return "Последний скан: данных ещё нет"
-        age_minutes = max(0, int((now - float(row.get("ts") or 0)) / 60))
+        scanned_at = float(row.get("ts") or 0)
+        age_minutes = max(0, int((now - scanned_at) / 60))
         result_names = {
             "published": "сигнал опубликован",
+            "candidates": "сетапы проверены",
             "no_candidate_passed": "рынок проверен, сетапов нет",
             "qualified_but_not_published": "сетап отфильтрован портфелем",
             "daily_loss_pause": "дневная пауза по убыткам",
@@ -725,9 +727,16 @@ def _native_scan_status_text() -> str:
             if item.get("source") == "stock_xperp_native_shadow"
         ][-4:]
         recent_parts = []
+        signal_bar = (row.get("strategy") or {}).get("signal_time")
+        repeated_bar = bool((row.get("portfolio_rejects") or {}).get("duplicate_bar"))
         for item in recent_rows:
-            state = ("отправлен" if int(item.get("sent") or 0)
-                     else str(item.get("block_reason") or "ожидает"))
+            block = str(item.get("block_reason") or "")
+            sent = bool(int(item.get("sent") or 0))
+            state = ("отправлен" if sent
+                     else reject_names.get(block, block or "ожидает"))
+            if (repeated_bar and signal_bar is not None and item.get("signal_bar_ts") == signal_bar
+                    and block and not sent and 0 < float(item.get("ts") or 0) < scanned_at):
+                state = f"предыдущая проверка · {state}"
             if int(item.get("resolved") or 0):
                 state += f"/{item.get('outcome') or 'закрыт'}"
             recent_parts.append(
