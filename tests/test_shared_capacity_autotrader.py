@@ -12,7 +12,7 @@ from src.shared_capacity_transport import CapacityUnavailable
 def entry_harness(prepare=True,reserve_error=False,begin_error=False,expire=False,
                   refresh_ask=None, *, native_direction=None, backing_level=None,
                   submit_allowed=True, latest_equity=None, resize_allowed=True,
-                  dispatch_delay=None, refusal_code=None):
+                  dispatch_delay=None, refusal_code=None, previous_position=None):
     spec=dict(ctVal=1,lotSz=.001,minSz=.001,tickSz=.01)
     sig=dict(id=1,symbol='TEST',direction='LONG',entry_price=100,sl=98,tp1=102,tp2=110)
     if native_direction is not None:
@@ -47,6 +47,18 @@ def entry_harness(prepare=True,reserve_error=False,begin_error=False,expire=Fals
         stack.enter_context(patch.object(at, 'AUTOTRADE_MAX_DRAWDOWN', .03))
         if latest_equity is not None:
             at.okx.get_balance.side_effect = [(True, 128.), (True, latest_equity)]
+        if previous_position is not None:
+            old = dict(id=19, user_id=7, inst_id="OTHER-X", status="OPEN")
+            own = dict(id=91, user_id=7, inst_id="TEST-X", status="ENTRY_PENDING")
+            first = dict(count=1, inst_ids=("OTHER-X",), margin_usd=3., margin_by_inst={"OTHER-X": 3.})
+            latest = dict(count=0, inst_ids=(), margin_usd=0., margin_by_inst={})
+            at.okx.get_open_position_margin.side_effect = [(True, first), (True, latest)]
+            current = [own]
+            if previous_position in {"OPEN", "ENTRY_PENDING"}:
+                current.append(dict(old, status=previous_position))
+            if previous_position == "DB_ERROR":
+                current = RuntimeError("position read failed")
+            at.at_all_open_positions.side_effect = [[old], current]
         stack.enter_context(patch.object(at,'_shared_capacity',shared))
         stack.enter_context(patch.object(at.time,'monotonic',side_effect=lambda:clock[0]))
         if refresh_ask is not None or dispatch_delay is not None:
@@ -96,6 +108,33 @@ def test_reservation_refusal_reports_position_limit_and_sends_no_order():
     close.assert_called_once_with(91, "ENTRY_SHARED_REFUSED")
     assert "position_limit" in shared.skip.call_args.args[3]
     assert "лимит позиций на общем счёте" in shared.skip.call_args.args[4]
+
+
+def test_confirmed_close_during_preflight_allows_other_instrument_through_shared_checks():
+    shared, create, mark, _, order = entry_harness(previous_position="CLOSED")
+    create.assert_called_once()
+    shared.reserve.assert_called_once()
+    shared.begin.assert_called_once()
+    mark.assert_called_once()
+    order.assert_called_once()
+
+
+@pytest.mark.parametrize("old_state", ["OPEN", "ENTRY_PENDING", "DB_ERROR"])
+def test_unresolved_position_snapshot_mismatch_remains_fail_closed(old_state):
+    shared, create, mark, close, order = entry_harness(previous_position=old_state)
+    create.assert_called_once()
+    shared.reserve.assert_not_called()
+    mark.assert_not_called()
+    order.assert_not_called()
+    close.assert_called_once_with(91, "ENTRY_SNAPSHOT_EXPIRED")
+
+
+def test_confirmed_close_during_preflight_does_not_override_shared_capacity():
+    shared, _, mark, close, order = entry_harness(previous_position="CLOSED", refusal_code="position_limit")
+    shared.reserve.assert_called_once()
+    mark.assert_not_called()
+    order.assert_not_called()
+    close.assert_called_once_with(91, "ENTRY_SHARED_REFUSED")
 
 
 def test_signal_closed_during_reservation_never_submits_to_okx():

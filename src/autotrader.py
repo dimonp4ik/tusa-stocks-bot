@@ -368,6 +368,28 @@ def _record_entry_equity(u, sig, inst_id, disp, balance, *, state=None):
     return None
 
 
+def _account_positions_in_db(user_id, account_key, *, exclude_id=None):
+    return [
+        row for row in at_all_open_positions()
+        if (exclude_id is None or row.get("id") != exclude_id)
+        and (row["user_id"] == user_id or (account_key and row.get("account_key") == account_key))
+    ]
+
+
+def _matches_final_position_snapshot(positions, previous_local, *, user_id, account_key, intent_id):
+    visible = set(positions["inst_ids"])
+    if previous_local.issubset(visible):
+        return True
+    # The monitor can confirm a close between the two exchange reads.
+    # Recheck the local ledger without treating this new intent as a peer entry.
+    try:
+        current = _account_positions_in_db(user_id, account_key, exclude_id=intent_id)
+    except Exception as exc:
+        log.warning("autotrade position snapshot reconciliation unavailable (%s)", type(exc).__name__)
+        return False
+    return all(row["status"] == "OPEN" and row["inst_id"] in visible for row in current)
+
+
 def _open_for_account_locked(
     u: dict, sig: dict, inst_id: str, disp: str, creds: dict,
     account_key: str | None,
@@ -445,11 +467,7 @@ def _open_for_account_locked(
         return
     # A submitted local entry can be absent from a lagging OKX snapshot.
     # A visible partial fill may still have an unresolved entry intent.
-    local_positions = [
-        row for row in at_all_open_positions()
-        if (row["user_id"] == uid
-            or (account_key and row.get("account_key") == account_key))
-    ]
+    local_positions = _account_positions_in_db(uid, account_key)
     local_instruments = {row["inst_id"] for row in local_positions}
     pending_entry = any(row.get("status") == "ENTRY_PENDING" for row in local_positions)
     if pending_entry or not local_instruments.issubset(account_positions["inst_ids"]):
@@ -618,7 +636,8 @@ def _open_for_account_locked(
         margin = _margin_for(u, latest_balance)
     if (not margin_ok or not latest_balance_ok or latest_balance <= 0
             or inst_id in latest_positions["inst_ids"]
-            or not local_instruments.issubset(latest_positions["inst_ids"])
+            or not _matches_final_position_snapshot(
+                latest_positions, local_instruments, user_id=uid, account_key=account_key, intent_id=intent_id)
             or not account_position_count_allows(
                 occupied_positions=latest_positions["count"],
                 max_positions=AUTOTRADE_MAX_ACCOUNT_POSITIONS,
