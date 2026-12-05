@@ -535,6 +535,44 @@ def test_native_scan_records_but_does_not_publish_crossed_level():
     assert publish.call_args.args[0] == []
 
 
+@pytest.mark.parametrize("direction", ("LONG", "SHORT"))
+def test_native_scan_blocks_only_long_against_the_falling_active_basket(direction):
+    symbols = sorted(AUDITED_SYMBOLS)[:20]
+    setup = native_shadow_setups(universe(), now=119 * 900 + 901)[0]
+    setup = dict(setup, direction=direction, backing_level=98. if direction == "LONG" else 102.)
+
+    def propose(_, *, now, diagnostics):
+        diagnostics["signal_time"] = 119 * 900
+        return [setup]
+
+    with patch.object(main, "_native_xperp_daily_loss_pause", return_value=False), \
+            patch.object(main, "_native_xperp_premarket_regime_pause", return_value=False), \
+            patch.object(main, "get_xperp_instruments",
+                         return_value={symbol[:-4]: "id" for symbol in symbols}), \
+            patch.object(main, "get_klines_xperp", return_value=candles(99.)), \
+            patch.object(main, "native_shadow_setups", side_effect=propose), \
+            patch.object(main, "get_open_signals", return_value=[]), \
+            patch.object(main, "get_active_symbol_blocks", return_value=[]), \
+            patch.object(main, "get_xperp_price", return_value=100.), \
+            patch.object(main, "log_setup_candidate_once", return_value=7) as journal, \
+            patch.object(main, "mark_setup_blocked") as blocked, \
+            patch.object(main, "_venue_signal_on_cooldown", return_value=False), \
+            patch.object(main, "_persist_native_scan_audit") as persist, \
+            patch.object(main, "_record_candidate_decision_books"), \
+            patch.object(main, "_publish_stock_venue_candidates", return_value=0) as publish:
+        main._run_native_xperp_shadow_scan()
+    audit = persist.call_args.args[0]
+    if direction == "LONG":
+        blocked.assert_called_once_with(7, "broad_stock_selloff")
+        assert publish.call_args.args[0] == []
+        assert journal.call_args.args[0]["_decision_context"]["long_breadth_blocked"] == 1
+        assert audit["portfolio_rejects"]["broad_stock_selloff"] == 1
+    else:
+        blocked.assert_not_called()
+        assert len(publish.call_args.args[0]) == 1
+        assert audit["portfolio_rejects"]["broad_stock_selloff"] == 0
+
+
 def test_route_specific_loss_streak_counts_negative_timed_exit():
     with tempfile.TemporaryDirectory() as tmp:
         path = str(Path(tmp) / "test.db")

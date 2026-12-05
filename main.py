@@ -64,7 +64,7 @@ from src.stock_xperp_native_shadow import (
     new_york_calendar_day,
 )
 from src.earnings_calendar import earnings_calendar_status, is_earnings_blackout, prefetch_earnings_calendar
-from src.stock_active_peers import active_peer_evidence
+from src.stock_active_peers import active_peer_evidence, active_peer_hour_moves, long_breadth_evidence
 from src.telegram_notifier import (
     send_signal, send_status, send_signal_update, send_morning_digest, send_weekly_digest,
     send_daily_prayer, send_commandments, send_evening_prayer, send_evening_ritual,
@@ -701,6 +701,7 @@ def _native_scan_status_text() -> str:
             "symbol_blocked": "блокировка символа",
             "duplicate_bar": "повтор свечи",
             "backing_level_crossed": "уровень пробит",
+            "broad_stock_selloff": "покупка против общего падения",
             "backing_level_at_publish": "цена входа в стакане пробила опорный уровень",
             "book_unconfirmed_at_publish": "нет свежей котировки для входа",
             "spread_at_publish": "спред в стакане выше допуска",
@@ -4582,6 +4583,8 @@ def _run_native_xperp_shadow_scan() -> None:
         fetched, now=now, diagnostics=strategy_audit)
     signal_bar_ts = strategy_audit.get("signal_time")
     peer_evidence = active_peer_evidence(fetched, signal_bar_ts) if setups and signal_bar_ts is not None else {}
+    long_peer_moves = (active_peer_hour_moves(fetched, signal_bar_ts)
+                       if signal_bar_ts is not None and any(s["direction"] == "LONG" for s in setups) else {})
     strategy_audit["timing"] = {
         "load_seconds": round(fetch_finished - scan_started, 3),
         "setup_seconds": round(time.monotonic() - fetch_finished, 3),
@@ -4622,10 +4625,13 @@ def _run_native_xperp_shadow_scan() -> None:
     portfolio_rejects = {
         "already_open": 0, "symbol_blocked": 0, "duplicate_bar": 0,
         "backing_level_crossed": 0, "cooldown": 0, "market_unavailable": 0,
+        "broad_stock_selloff": 0,
     }
     for setup in setups:
         symbol = setup["symbol"]
         setup.update(peer_evidence.get(symbol, {}))
+        if setup["direction"] == "LONG":
+            setup.update(long_breadth_evidence(long_peer_moves, symbol))
         if symbol in active:
             portfolio_rejects["already_open"] += 1
             continue
@@ -4648,6 +4654,10 @@ def _run_native_xperp_shadow_scan() -> None:
             if not backing_level_allows_entry(setup, float(market)):
                 portfolio_rejects["backing_level_crossed"] += 1
                 mark_setup_blocked(setup_id, "backing_level")
+                continue
+            if setup.get("long_breadth_blocked"):
+                portfolio_rejects["broad_stock_selloff"] += 1
+                mark_setup_blocked(setup_id, "broad_stock_selloff")
                 continue
             if _venue_signal_on_cooldown(symbol, analysis["direction"], now):
                 portfolio_rejects["cooldown"] += 1

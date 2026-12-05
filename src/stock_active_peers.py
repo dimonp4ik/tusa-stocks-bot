@@ -1,9 +1,53 @@
 """Causal traded-basket evidence for the native stock reversal."""
 
 import math
-from statistics import fmean, stdev
+from statistics import fmean, median, stdev
 
 from src.stock_xperp_native_shadow import AUDITED_SYMBOLS, MINIMUM_UNIVERSE, active_volume_bars
+
+
+_BREADTH_EXCLUDE = frozenset({"SOXLUSDT", "SOXSUSDT", "EWYUSDT", "DRAMUSDT", "SNXXUSDT", "SKHYUSDT"})
+
+
+def active_peer_hour_moves(candles_by_symbol, signal_bar_ts):
+    """Use aligned closed candles and the same active peers for both hourly periods."""
+    expected = [signal_bar_ts - i * 900 for i in range(8, -1, -1)]
+    moves = {}
+    for symbol in (AUDITED_SYMBOLS - _BREADTH_EXCLUDE) & candles_by_symbol.keys():
+        frame = candles_by_symbol[symbol]
+        times = frame.get("time") or []
+        close = frame.get("close") or []
+        volume = frame.get("volume_contracts", frame.get("volume")) or []
+        if list(times[-9:]) != expected or len(close) != len(times) or len(volume) != len(times):
+            continue
+        flags = frame.get("confirmed")
+        if flags is not None and (len(flags) != len(times) or any(flag != 1 for flag in flags[-9:])):
+            continue
+        try:
+            traded = [float(v) for v in volume[-8:]]
+            first, mid, last = (float(close[i]) for i in (-9, -5, -1))
+        except (ValueError, TypeError, OverflowError):
+            continue
+        if not all(math.isfinite(v) and v >= 0 for v in traded):
+            continue
+        if min(sum(v > 0 for v in traded[:4]), sum(v > 0 for v in traded[4:])) < 3:
+            continue
+        if all(math.isfinite(p) and p > 0 for p in (first, mid, last)):
+            move = last / mid - 1
+            if math.isfinite(move):
+                moves[symbol] = move
+    return moves
+
+
+def long_breadth_evidence(peer_moves, own_symbol):
+    """Return the frozen LONG veto together with the inputs used for audit."""
+    peers = [move for symbol, move in peer_moves.items() if symbol != own_symbol]
+    count = len(peers)
+    rising = sum(move > 0 for move in peers)
+    move = median(peers) if peers else None
+    return dict(long_breadth_peer_count=count, long_breadth_rising_count=rising,
+                long_breadth_median_move=move,
+                long_breadth_blocked=int(count >= 12 and 3 * rising <= count and move <= -.0015))
 
 
 def active_peer_evidence(candles_by_symbol, signal_bar_ts):
