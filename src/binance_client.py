@@ -440,7 +440,7 @@ def get_xperp_entry_minutes(symbol: str, start: int, end: int):
 
 @lru_cache(maxsize=128)
 def get_xperp_entry_seconds(symbol: str, start: int):
-    """Closed entry minute only; no credentials or exchange orders."""
+    """Read confirmed one-second candles for one completed market minute."""
     if start%60 or start+60>time.time():
         raise ValueError('entry minute not closed')
     inst=get_xperp_instruments().get(_base_of(symbol))
@@ -456,7 +456,7 @@ def get_xperp_entry_seconds(symbol: str, start: int):
 
 @lru_cache(maxsize=128)
 def get_xperp_entry_second_trades(symbol: str, start: int):
-    """Bounded public trades for one ambiguous fractional entry second."""
+    """Read bounded public trades to resolve the order of prices within one second."""
     if start+1>time.time():raise ValueError('entry second not closed')
     inst=get_xperp_instruments().get(_base_of(symbol))
     if not inst:raise ValueError('native instrument unavailable')

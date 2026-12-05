@@ -1,6 +1,8 @@
 from unittest.mock import patch
 from types import SimpleNamespace
 
+import pytest
+
 import main
 from src import telegram_notifier as notifier
 from src import db
@@ -164,6 +166,65 @@ def test_native_gap_through_stop_uses_next_bar_open_and_real_loss_r():
     assert update.call_args.kwargs["realized_r"] == -2.5
     assert notify.call_args.args[2] == 102.5
     assert mirror.call_args.args[2] == 102.5
+
+
+@pytest.mark.parametrize(('direction', 'target_print', 'stop_print', 'target', 'stop'), [
+    ('LONG', 103., 98., 102., 99.),
+    ('SHORT', 97., 102., 98., 101.),
+])
+def test_native_double_touch_uses_target_observed_before_the_stop(direction, target_print, stop_print, target, stop):
+    from test_entry_window import seconds, frame
+
+    raw = seconds({0: (100, 100, 100, 100, 1), 5: (target_print,) * 4 + (1,),
+                   25: (stop_print,) * 4 + (1,)})
+    for bar in raw:
+        bar[0] = str(int(bar[0]) + 120_000)
+    bars = frame(raw)
+    bars['time'] = [120., 180.]
+    row = signal(source='stock_xperp_native_shadow', opened_at=71., direction=direction,
+                 strategy_entry_bar_ts=60., strategy_bar_seconds=60, strategy_runner_mode='single_target',
+                 strategy_tp1_close_frac=1., tp1=target, tp2=target, sl=stop)
+    with patch('src.binance_client.get_xperp_entry_seconds', return_value=raw) as load, \
+            patch('src.binance_client.get_xperp_entry_second_trades') as trades:
+        update, notify, mirror = run_monitor(row, bars)
+
+    load.assert_called_once_with('TESTUSDT', 120)
+    trades.assert_not_called()
+    assert update.call_args.args[1:3] == ('TP2_HIT', target)
+    assert update.call_args.kwargs['realized_r'] == 2.
+    assert notify.call_args.args[1:3] == mirror.call_args.args[1:3] == ('TP2_HIT', target)
+
+
+def test_native_exit_minute_without_ordered_evidence_stays_open():
+    row = signal(source='stock_xperp_native_shadow', opened_at=71., strategy_bar_seconds=60,
+                 strategy_runner_mode='single_target', strategy_tp1_close_frac=1., tp1=102.)
+    bars = dict(time=[120., 180.], open=[100., 103.], high=[103., 103.], low=[98., 103.],
+                close=[100., 103.], confirmed=[True, True], volume_contracts=[3., 1.])
+    with patch('src.binance_client.get_xperp_entry_seconds', return_value=[]) as load:
+        update, notify, mirror = run_monitor(row, bars)
+
+    load.assert_called_once_with('TESTUSDT', 120)
+    update.assert_not_called()
+    notify.assert_not_called()
+    mirror.assert_not_called()
+
+
+def test_native_exit_both_in_one_second_uses_first_verified_trade_price():
+    from test_entry_window import seconds, frame
+
+    raw = seconds({5: (100., 103., 98., 103., 3)})
+    row = signal(source='stock_xperp_native_shadow', opened_at=0., strategy_bar_seconds=60,
+                 strategy_runner_mode='single_target', strategy_tp1_close_frac=1., tp1=102.)
+    ticks = [dict(ts=5300, tradeId=3, px=103., sz=1.), dict(ts=5100, tradeId=1, px=100., sz=1.),
+             dict(ts=5200, tradeId=2, px=98., sz=1.)]
+    with patch('src.binance_client.get_xperp_entry_seconds', return_value=raw), \
+            patch('src.binance_client.get_xperp_entry_second_trades', return_value=ticks) as trades:
+        update, notify, mirror = run_monitor(row, frame(raw))
+
+    trades.assert_called_once_with('TESTUSDT', 5)
+    assert update.call_args.args[1:3] == ('SL_HIT', 98.)
+    assert update.call_args.kwargs['realized_r'] == -2.
+    assert notify.call_args.args[1:3] == mirror.call_args.args[1:3] == ('SL_HIT', 98.)
 
 
 def test_native_publication_minute_pre_entry_wicks_cannot_close_or_notify():

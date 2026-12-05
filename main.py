@@ -3527,14 +3527,21 @@ def _check_open_signals():
             if not df_all.get('close'):
                 continue
             latest_quote = float(df_all['close'][-1])
-            if status == 'OPEN' and bar_seconds == 60 and _is_native_xperp_signal(sig):
-                from src.entry_window import clip_native_entry_minute, EntryWindowUnavailable
+            native_monitor = status == 'OPEN' and bar_seconds == 60 and _is_native_xperp_signal(sig)
+            if native_monitor:
+                from src.entry_window import clip_native_entry_minute, EntryWindowUnavailable, resolve_native_barrier_order
                 from src.binance_client import get_xperp_entry_seconds, get_xperp_entry_second_trades
+
+                def load_seconds(stamp):
+                    return get_xperp_entry_seconds(sig['symbol'], stamp)
+
+                def load_trades(stamp):
+                    return get_xperp_entry_second_trades(sig['symbol'], stamp)
+
                 try:
                     df=clip_native_entry_minute(df,opened_at=opened_at,direction=direction,
                         sl=sl,tp1=tp1,tp2=tp2,now=time.time(),
-                        load_seconds=lambda stamp:get_xperp_entry_seconds(sig['symbol'],stamp),
-                        load_second_trades=lambda stamp:get_xperp_entry_second_trades(sig['symbol'],stamp))
+                        load_seconds=load_seconds,load_second_trades=load_trades)
                 except Exception as exc:
                     reason=str(exc) if type(exc) is EntryWindowUnavailable else type(exc).__name__
                     log.warning('Native entry-window verification deferred #%s (%s)',sig['id'],reason)
@@ -3624,6 +3631,14 @@ def _check_open_signals():
                         ((_sl_exit_px - entry) if direction == "LONG" else (entry - _sl_exit_px)) / risk,
                         4,
                     )
+
+                if (native_monitor and single_target and not stop_close_confirm and risk > 0
+                        and _sl_breached and (high >= tp2 if direction == "LONG" else low <= tp2)):
+                    new_status, exit_px = resolve_native_barrier_order(
+                        df, i, direction=direction, stop=sl, target=tp2,
+                        load_seconds=load_seconds, load_second_trades=load_trades)
+                    realized_r = round((exit_px - entry) * (1 if direction == "LONG" else -1) / risk, 4)
+                    break
 
                 if status == "OPEN":
                     if direction == "LONG":

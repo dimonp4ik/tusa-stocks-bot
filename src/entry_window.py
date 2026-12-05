@@ -70,6 +70,71 @@ def _trades(raw,second,expected):
     return rows
 
 
+def _checked_minute_seconds(frame, index, start, load_seconds):
+    seconds = _seconds(load_seconds(start), start)
+    traded = [r for r in seconds if r[5] > 0]
+    aggregate = ((traded[0][1], max(r[2] for r in traded), min(r[3] for r in traded), traded[-1][4])
+                 if traded else (seconds[0][4],) * 4)
+    original = (frame[k][index] for k in ('open', 'high', 'low', 'close'))
+    if not all(_near(a, b) for a, b in zip(aggregate, original, strict=True)):
+        raise EntryWindowUnavailable('minute and seconds disagree')
+    if 'volume_contracts' in frame:
+        if not _near(math.fsum(r[5] for r in seconds), frame['volume_contracts'][index]):
+            raise EntryWindowUnavailable('minute contracts disagree')
+    elif 'volume' in frame and not _near(math.fsum(r[6] for r in seconds), frame['volume'][index]):
+        raise EntryWindowUnavailable('minute volume disagrees')
+    return seconds
+
+
+def resolve_native_barrier_order(frame, index, *, direction, stop, target,
+                                 load_seconds, load_second_trades):
+    """Resolve a double touch in one native monitor bar from verified OKX data."""
+    sign = 1 if direction == 'LONG' else -1
+
+    def at_price(price):
+        if sign * (price - stop) <= 0:
+            return 'SL_HIT', price
+        if sign * (price - target) >= 0:
+            return 'TP2_HIT', target
+        return None
+
+    if hit := at_price(float(frame['open'][index])):
+        return hit
+    stamp = frame['time'][index]
+    if stamp != int(stamp) or not frame.get('confirmed') or not frame['confirmed'][index]:
+        raise EntryWindowUnavailable('ambiguous exit bar not confirmed')
+    start = int(stamp)
+    if start % 60 == 0:
+        seconds = _checked_minute_seconds(frame, index, start, load_seconds)
+    else:
+        # A non-minute timestamp comes from clipping the publication minute.
+        minute = start // 60 * 60
+        second = _seconds(load_seconds(minute), minute)[start - minute]
+        if not all(_near(value, frame[key][index]) for key, value in zip(
+                ('open', 'high', 'low', 'close'), second[1:5], strict=True)):
+            raise EntryWindowUnavailable('clipped second disagrees')
+        seconds = [second]
+    for second in seconds:
+        when, opening, high, low = second[:4]
+        if second[5] <= 0:
+            continue
+        if hit := at_price(opening):
+            return hit
+        stop_hit = low <= stop if sign == 1 else high >= stop
+        target_hit = high >= target if sign == 1 else low <= target
+        if stop_hit and target_hit:
+            ticks = _trades(load_second_trades(when), when, second)
+            for _, _, price, _ in ticks:
+                if hit := at_price(price):
+                    return hit
+            break
+        if stop_hit:
+            return 'SL_HIT', stop
+        if target_hit:
+            return 'TP2_HIT', target
+    raise EntryWindowUnavailable('ambiguous exit touches do not reconcile')
+
+
 def clip_native_entry_minute(frame,*,opened_at,direction,sl,tp1,tp2,now,
         load_seconds,load_second_trades):
     """Only load finer data if the partial entry minute touches a bracket.
@@ -94,18 +159,7 @@ def clip_native_entry_minute(frame,*,opened_at,direction,sl,tp1,tp2,now,
         return frame
     if now<start+60 or not (frame.get('confirmed') or [False]*len(frame['time']))[index]:
         raise EntryWindowUnavailable('entry minute still forming')
-    seconds=_seconds(load_seconds(start),start)
-    traded=[r for r in seconds if r[5]>0]
-    aggregate=((traded[0][1],max(r[2] for r in traded),min(r[3] for r in traded),traded[-1][4])
-        if traded else (seconds[0][4],)*4)
-    original=tuple(float(frame[k][index]) for k in ('open','high','low','close'))
-    if not all(_near(a,b) for a,b in zip(aggregate,original)):
-        raise EntryWindowUnavailable('entry minute and seconds disagree')
-    if 'volume_contracts' in frame:
-        if not _near(math.fsum(r[5] for r in seconds), frame['volume_contracts'][index]):
-            raise EntryWindowUnavailable('entry minute contracts disagree')
-    elif 'volume' in frame and not _near(math.fsum(r[6] for r in seconds), frame['volume'][index]):
-        raise EntryWindowUnavailable('entry minute volume disagrees')
+    seconds = _checked_minute_seconds(frame, index, start, load_seconds)
     replacements=[]
     boundary=int(math.floor(opened));part=seconds[boundary-start]
     if opened!=boundary and part[5]>0 and touch(part[2],part[3]):
