@@ -2544,24 +2544,52 @@ def at_get(user_id: int) -> dict | None:
         return dict(row) if row else None
 
 
-def at_entry_order_identities(user_id: int) -> dict:
+def at_entry_order_identities(user_id: int, *, include_model: bool = False) -> dict:
     """Return submitted client IDs and verified local filter labels for this user."""
     with _conn() as c:
         rows = c.execute("""
-            SELECT p.client_order_id, p.inst_id, p.direction, s.source
+            SELECT p.client_order_id, p.inst_id, p.direction, s.source, s.status, s.realized_r,
+                   s.entry_price, s.sl, s.closed_at, s.strategy_runner_mode
             FROM autotrade_positions p
             LEFT JOIN signals s ON s.id = p.signal_id AND s.direction = p.direction
             WHERE p.user_id = ? AND p.client_order_id IS NOT NULL AND p.client_order_id != ''
               AND p.entry_submit_started_at > 0
         """, (user_id,)).fetchall()
     labels = {"LONG": "stock_reversal_long", "SHORT": "stock_reversal_short"}
-    return {
+    result = {
         row["client_order_id"]: (
             row["inst_id"], row["direction"],
             labels.get(row["direction"]) if row["source"] == "stock_xperp_native_shadow" else None,
         )
         for row in rows
     }
+    if not include_model:
+        return result
+    now = time_mod.time()
+    return {row['client_order_id']: (*result[row['client_order_id']], None, _at_closed_signal_net_r(row, now))
+            for row in rows}
+
+
+def _at_closed_signal_net_r(row, now: float) -> float | None:
+    """Use only measured model outcomes with a valid original bracket."""
+    if (row['status'] not in FINAL_STATUSES or row['realized_r'] is None
+            or row['source'] != 'stock_xperp_native_shadow'):
+        return None
+    try:
+        entry, stop, closed = float(row['entry_price']), float(row['sl']), float(row['closed_at'])
+    except (TypeError, ValueError):
+        return None
+    direction = row['direction']
+    if not (0 < closed <= now and (direction == 'LONG' and 0 < stop < entry
+                                   or direction == 'SHORT' and 0 < entry < stop)):
+        return None
+    if row['strategy_runner_mode'] == 'single_target':
+        sign = 1 if direction == 'LONG' else -1
+        expected = round(entry - sign * (entry * NATIVE_STOCK_STOP_FRACTION), 8)
+        if not math.isclose(stop, expected, rel_tol=1e-12, abs_tol=1e-8):
+            return None
+    net_r = _row_net_r(row)
+    return net_r if net_r is not None and math.isfinite(net_r) else None
 
 
 def at_all_allowed() -> list:

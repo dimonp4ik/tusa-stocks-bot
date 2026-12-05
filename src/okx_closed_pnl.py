@@ -198,9 +198,17 @@ def reconcile(request, registered, *, now_ms):
             bot[currency] += value
             identity = registered[entry_id]
             key = identity[2] if len(identity) > 2 and identity[2] in _FILTER_LABELS else None
-            subgroup = filters.setdefault(key, {"count": 0, "net": defaultdict(Decimal)})
+            subgroup = filters.setdefault(key, dict(count=0, wins=0, net=defaultdict(Decimal),
+                compared=0, model_wins=0, actual_wins=0, model_wins_actual_losses=0))
             subgroup["count"] += 1
+            subgroup["wins"] += value > 0
             subgroup["net"][currency] += value
+            if len(identity) > 4 and identity[4] is not None:
+                model_gain = identity[4] > 0
+                subgroup["compared"] += 1
+                subgroup["model_wins"] += model_gain
+                subgroup["actual_wins"] += value > 0
+                subgroup["model_wins_actual_losses"] += model_gain and value < 0
         return dict(account_result, bot=dict(bot), matched=matched, by_filter=filters, attribution_available=True)
     except (ValueError, InvalidOperation, OverflowError, KeyError, TypeError):
         return account_result
@@ -220,11 +228,17 @@ def format_closed_pnl(report):
                  "*Общий счёт* — за этот период закрытых фьючерсных позиций нет.")
     if report["matched"]:
         lines.append(f"*Входы этого бота* — {amounts(report['bot'])} · позиций {report['matched']}")
-        details = [
-            f"{label} · {amounts(group['net'])} · позиций {group['count']}"
-            for key, label in _FILTER_LABELS.items()
-            if (group := report.get("by_filter", {}).get(key))
-        ]
+        details = []
+        for key, label in _FILTER_LABELS.items():
+            if not (group := report["by_filter"].get(key)):
+                continue
+            detail = (f"{label} · {amounts(group['net'])} · позиций {group['count']}"
+                      f" · в плюс {group['wins']}/{group['count']}")
+            if group["compared"]:
+                detail += (f"\nСверка с моделью · сделок {group['compared']} · в плюс по модели {group['model_wins']}, "
+                           f"на OKX {group['actual_wins']}. В плюсе по модели и в минусе на OKX "
+                           f"{group['model_wins_actual_losses']}.")
+            details.append(detail)
         if details:
             lines.append("\n".join(details))
         lines.append("Результат этого бота уже входит в итог общего счёта.")
@@ -256,7 +270,8 @@ def start_user_report(user_id, connection, deliver):
             def request(path, params):
                 return okx_trader._request(credentials, "GET", path, params=params, timeout=5)
 
-            report = reconcile(request, at_entry_order_identities(user_id), now_ms=int(time.time()*1000))
+            report = reconcile(request, at_entry_order_identities(user_id, include_model=True),
+                               now_ms=int(time.time()*1000))
             current = at_get(user_id) or {}
             if not current.get("allowed") or any(current.get(key) != connection.get(key)
                     for key in ("api_key_enc", "api_secret_enc", "passphrase_enc")):

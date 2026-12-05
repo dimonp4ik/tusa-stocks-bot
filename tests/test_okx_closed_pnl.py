@@ -68,7 +68,7 @@ def test_actual_filter_pnl_uses_only_exchange_confirmed_entry_orders():
     peer = position(2, pnl_value="10")
     rows = [known, legacy, peer]
     fills = lifecycle(known, "known", 300) + lifecycle(legacy, "legacy", 200) + lifecycle(peer, "peer", 100)
-    identities = {"known": (INSTRUMENT, "LONG", "stock_reversal_long"),
+    identities = {"known": (INSTRUMENT, "LONG", "stock_reversal_long", None, .8),
                   "legacy": (INSTRUMENT, "LONG", None)}
     report = pnl.reconcile(lambda path, _: (True, rows if path == pnl._HISTORY else fills),
                            identities, now_ms=NOW)
@@ -76,9 +76,13 @@ def test_actual_filter_pnl_uses_only_exchange_confirmed_entry_orders():
     assert report["bot"] == {"USDC": Decimal("-0.45")}
     assert report["by_filter"]["stock_reversal_long"]["net"] == {"USDC": Decimal("-1.25")}
     assert report["by_filter"][None]["count"] == 1
+    assert report["by_filter"][None]["compared"] == 0
+    assert report["by_filter"]["stock_reversal_long"]["model_wins_actual_losses"] == 1
     result = pnl.format_closed_pnl(report)
     assert "Разворот вверх · -1.2500 USDC · позиций 1" in result
     assert "Фильтр не определён · +0.8000 USDC · позиций 1" in result
+    assert "в плюс 1/1" in result
+    assert "Сверка с моделью · сделок 1 · в плюс по модели 1, на OKX 0" in result
 
 
 def test_stock_entry_identity_uses_submitted_order_and_matches_signal_direction(tmp_path, monkeypatch):
@@ -87,8 +91,8 @@ def test_stock_entry_identity_uses_submitted_order_and_matches_signal_direction(
     db.init_db()
     with sqlite3.connect(path) as connection:
         connection.execute(
-            "INSERT INTO signals (symbol,direction,entry_price,tp1,tp2,sl,opened_at,source) "
-            "VALUES ('TESTUSDT','LONG',100,102,102,99,100,'stock_xperp_native_shadow')"
+            "INSERT INTO signals (symbol,direction,entry_price,tp1,tp2,sl,opened_at,source,status,closed_at,realized_r) "
+            "VALUES ('TESTUSDT','LONG',100,102,102,99,100,'stock_xperp_native_shadow','TP2_HIT',200,1)"
         )
         connection.executemany(
             "INSERT INTO autotrade_positions (signal_id, user_id, inst_id, direction, sz, opened_at, "
@@ -99,6 +103,11 @@ def test_stock_entry_identity_uses_submitted_order_and_matches_signal_direction(
     assert db.at_entry_order_identities(20) == {
         "local": (INSTRUMENT, "LONG", "stock_reversal_long"), "mismatch": (INSTRUMENT, "SHORT", None),
     }
+    compared = db.at_entry_order_identities(20, include_model=True)
+    assert compared["local"][-1] > 0 and compared["mismatch"][-1] is None
+    with sqlite3.connect(path) as connection:
+        connection.execute("UPDATE signals SET strategy_runner_mode = 'single_target', sl = 99.9")
+    assert db.at_entry_order_identities(20, include_model=True)["local"][-1] is None
 
 
 def test_pagination_reads_older_rows_and_rejects_a_nonadvancing_cursor():
