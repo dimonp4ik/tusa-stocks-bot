@@ -99,3 +99,38 @@ def test_untriggered_tp1_is_not_described_as_a_banked_partial_profit():
         summary=protective_exit_summary(position(),{},broker)
     assert summary['price_move_pct']==0 and not summary['tp1_filled']
     assert 'TP1 включён' not in format_exit_summary(summary,str)
+
+
+@pytest.mark.parametrize('executed_tp1', [False, True])
+def test_linked_child_without_fills_does_not_hide_the_full_exit(executed_tp1):
+    original = response(exit_size='2' if executed_tp1 else '3')
+
+    def request(creds, method, path, params=None, **kwargs):
+        ok, rows = original(creds, method, path, params, **kwargs)
+        if path.endswith('orders-algo-history') and params['algoId'] == 'tp1':
+            rows[0]['ordIdList'] = ['11', '12']
+        if path.endswith('/fills') and not executed_tp1:
+            rows = [row for row in rows if row['ordId'] != '11']
+        return ok, rows
+
+    with patch.object(broker, '_request', side_effect=request) as api:
+        summary = protective_exit_summary(position(), {}, broker)
+
+    assert summary['contracts'] == 3
+    assert summary['tp1_filled'] is executed_tp1
+    assert summary['exit_px'] == pytest.approx(100 + (1 / 3 if executed_tp1 else 0))
+    assert sum(call.args[2].endswith('/fills') for call in api.call_args_list) == 1
+
+
+def test_duplicate_broker_execution_cannot_complete_the_exit_volume():
+    original = response()
+
+    def request(creds, method, path, params=None, **kwargs):
+        ok, rows = original(creds, method, path, params, **kwargs)
+        if path.endswith('/fills'):
+            # One executed contract repeated three times would match the entry size.
+            rows = [dict(rows[0], tradeId='123') for _ in range(3)]
+        return ok, rows
+
+    with patch.object(broker, '_request', side_effect=request):
+        assert protective_exit_summary(position(), {}, broker) is None

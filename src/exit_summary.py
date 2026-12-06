@@ -54,19 +54,29 @@ def protective_exit_summary(position,creds,broker):
             if original is not None and not math.isclose(original,filled,rel_tol=1e-9):return None
             original=filled;entry=positive(order.get('avgPx'))
     if original is None:return None
-    groups=[];tp1_filled=False
+    groups, tp1_ids = [], ()
     for field,kind in (('sl_algo_id','oco'),('tp1_algo_id','conditional')):
         algo_id=position.get(field)
         if not algo_id:continue
         ids=broker.get_protection_order_ids(creds,position['inst_id'],algo_id,ord_type=kind)
         if ids is None:return None
+        if set(ids).intersection(groups):
+            return None
         groups.extend(ids)
-        if field=='tp1_algo_id':tp1_filled=bool(ids)
-    order_ids=tuple(dict.fromkeys(groups))
-    if not order_ids:return None
-    exit_px=positive(broker.get_last_fill_px(creds,position['inst_id'],since_ts=position.get('opened_at'),
-        side='sell' if direction=='LONG' else 'buy',order_ids=order_ids,expected_size=original))
-    if exit_px is None:return None
+        if field == 'tp1_algo_id':
+            tp1_ids = ids
+    if not groups:
+        return None
+    # A triggered algo can have child orders that never filled. Verify the
+    # whole entry size, then attribute TP1 from actual fills on its children.
+    fills = broker.get_fill_breakdown(
+        creds, position['inst_id'], since_ts=position.get('opened_at'),
+        side='sell' if direction == 'LONG' else 'buy', order_ids=tuple(groups),
+        expected_size=original, require_every_order=False)
+    if fills is None:
+        return None
+    exit_px = fills['average_price']
+    tp1_filled = any(order_id in fills['size_by_order'] for order_id in tp1_ids)
     sign=1 if direction=='LONG' else -1
     return dict(exit_px=exit_px,entry_px=entry,contracts=original,tp1_filled=tp1_filled,
         price_move_pct=sign*(exit_px/entry-1)*100 if entry is not None else None)

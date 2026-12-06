@@ -684,42 +684,67 @@ def get_protection_order_ids(creds: dict, inst_id: str, algo_id: str, *,
 def get_last_fill_px(creds: dict, inst_id: str, *, since_ts=None,
                      side: str = None, order_ids: tuple[str, ...] | None = None,
                      expected_size: float | None = None) -> float | None:
-    """VWAP of latest matching order in a complete recent fill page.
+    """VWAP for the latest matching order or all explicitly selected orders."""
+    breakdown = get_fill_breakdown(
+        creds, inst_id, since_ts=since_ts, side=side, order_ids=order_ids,
+        expected_size=expected_size)
+    return breakdown["average_price"] if breakdown else None
 
-    Not whole-position PnL. Decline truncated pages, missing identifiers and
-    ambiguous rows rather than report an unrelated entry fill as the exit.
-    """
+
+def get_fill_breakdown(creds: dict, inst_id: str, *, since_ts=None,
+                       side: str | None = None, order_ids: tuple[str, ...] | None = None,
+                       expected_size: float | None = None,
+                       require_every_order: bool = True) -> dict | None:
+    """Return one verified fill page's VWAP and executed volume by order."""
     requested = set(order_ids) if order_ids is not None else None
     if requested is not None and (not requested or expected_size is None):
         return None
-    ok,data=_request(creds,"GET","/api/v5/trade/fills",
-                     params={"instId":inst_id,"limit":"100"})
-    if not ok or not data or len(data)>=100:
+    ok, data = _request(creds, "GET", "/api/v5/trade/fills",
+                        params={"instId": inst_id, "limit": "100"})
+    if not ok or not isinstance(data, list) or not 0 < len(data) < 100:
         return None
     try:
-        import math
-        rows=[]
-        for f in data:
-            if f.get("instId")!=inst_id or (side and f.get("side")!=side):continue
-            if requested is not None and f.get("ordId") not in requested:
-                continue
-            ts=int(f.get("ts") or 0)
-            if since_ts is not None and ts<float(since_ts)*1000:continue
-            px=float(f.get("fillPx") or 0);sz=float(f.get("fillSz") or 0)
-            if not f.get("ordId") or not all(math.isfinite(x) and x>0 for x in (px,sz)):
+        rows = []
+        seen_trades = set()
+        for fill in data:
+            if not isinstance(fill, dict):
                 return None
-            rows.append((ts,str(f['ordId']),px,sz))
-        if not rows:return None
+            if fill.get("instId") != inst_id or (side and fill.get("side") != side):
+                continue
+            order_id = fill.get("ordId")
+            if requested is not None and order_id not in requested:
+                continue
+            stamp = int(fill.get("ts") or 0)
+            if since_ts is not None and stamp < float(since_ts) * 1000:
+                continue
+            price, size = float(fill.get("fillPx") or 0), float(fill.get("fillSz") or 0)
+            if not order_id or not all(math.isfinite(x) and x > 0 for x in (price, size)):
+                return None
+            trade_id = fill.get("tradeId")
+            if trade_id:
+                identity = str(order_id), str(trade_id)
+                if identity in seen_trades:
+                    return None
+                seen_trades.add(identity)
+            rows.append((stamp, str(order_id), price, size))
+        if not rows:
+            return None
         if requested is None:
             order = max(rows, key=lambda row: row[0])[1]
             rows = [row for row in rows if row[1] == order]
-        elif {row[1] for row in rows} != requested:
+        elif require_every_order and {row[1] for row in rows} != requested:
             return None
         size = math.fsum(row[3] for row in rows)
         if expected_size is not None and not math.isclose(size, expected_size, rel_tol=1e-9):
             return None
-        return math.fsum(row[2] * row[3] for row in rows) / size
-    except (TypeError,ValueError,OverflowError):
+        sizes_by_order = {}
+        for _, order_id, _, filled_size in rows:
+            sizes_by_order.setdefault(order_id, []).append(filled_size)
+        return {
+            "average_price": math.fsum(row[2] * row[3] for row in rows) / size,
+            "size_by_order": {order_id: math.fsum(fills) for order_id, fills in sizes_by_order.items()},
+        }
+    except (TypeError, ValueError, OverflowError):
         return None
 
 

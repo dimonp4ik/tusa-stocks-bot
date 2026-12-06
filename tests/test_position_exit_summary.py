@@ -20,8 +20,8 @@ def run_flat(position,*,matched=100+1/3,lookup_error=False):
             dict(instId='TEST',clOrdId='entry1',side='buy',state='filled',accFillSz='3',avgPx='100'))))
         history=stack.enter_context(patch.object(at.okx,'get_protection_order_ids',
             side_effect=RuntimeError('temporary history failure') if lookup_error else lambda creds,inst,algo,**kw:('11',) if algo=='tp1' else ('22',)))
-        fills=stack.enter_context(patch.object(at.okx,'get_last_fill_px',
-            side_effect=lambda *args,**kwargs:matched if kwargs.get('order_ids') else 100.))
+        fills=stack.enter_context(patch.object(at.okx,'get_fill_breakdown',
+            return_value=dict(average_price=matched, size_by_order={'11': 1., '22': 2.})))
         at.poll_exchange_closes()
     return messages,record,history,fills
 
