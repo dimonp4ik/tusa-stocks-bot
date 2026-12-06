@@ -702,6 +702,7 @@ def _native_scan_status_text() -> str:
             "duplicate_bar": "повтор свечи",
             "backing_level_crossed": "уровень пробит",
             "broad_stock_selloff": "покупка против общего падения",
+            "quiet_signal_candle": "мало свежих сделок в закрытой свече",
             "backing_level_at_publish": "цена входа в стакане пробила опорный уровень",
             "book_unconfirmed_at_publish": "нет свежей котировки для входа",
             "spread_at_publish": "спред в стакане выше допуска",
@@ -4523,6 +4524,25 @@ def _persist_native_scan_audit(payload: dict) -> None:
         log.warning("Native scan audit persistence failed: %s", exc)
 
 
+def _native_closed_minute_activity(symbol: str, signal_bar: int, frame: dict) -> dict | None:
+    """Use only confirmed contract volume belonging to the signal candle."""
+    clocks = frame.get("time") or ()
+    contracts = frame.get("volume_contracts") or ()
+    confirmations = frame.get("confirmed") or ()
+    if not clocks or not contracts or not confirmations or clocks[-1] != signal_bar or confirmations[-1] != 1:
+        return None
+    begin = int(signal_bar)
+    try:
+        from src.binance_client import get_xperp_entry_minutes
+        from src.stock_structure_observer import closed_minute_activity
+
+        rows = [list(row) for row in get_xperp_entry_minutes(symbol, begin, begin + 900)]
+        return closed_minute_activity(rows, begin + 900, float(contracts[-1]))
+    except Exception as exc:
+        log.debug("Native closed minute activity unavailable for %s (%s)", symbol, type(exc).__name__)
+        return None
+
+
 def _run_native_xperp_shadow_scan() -> None:
     """Publish only the frozen 44-symbol native route as paper signals."""
     if not NATIVE_XPERP_SHADOW_ENABLED:
@@ -4627,10 +4647,11 @@ def _run_native_xperp_shadow_scan() -> None:
         for direction in ("LONG", "SHORT")
     }
     candidates = []
+    minute_activity_audit = {"verified": 0, "unverified": 0}
     portfolio_rejects = {
         "already_open": 0, "symbol_blocked": 0, "duplicate_bar": 0,
         "backing_level_crossed": 0, "cooldown": 0, "market_unavailable": 0,
-        "broad_stock_selloff": 0,
+        "broad_stock_selloff": 0, "quiet_signal_candle": 0,
     }
     for setup in setups:
         symbol = setup["symbol"]
@@ -4668,10 +4689,19 @@ def _run_native_xperp_shadow_scan() -> None:
                 portfolio_rejects["cooldown"] += 1
                 mark_setup_blocked(setup_id, "cooldown")
                 continue
+            activity = _native_closed_minute_activity(symbol, setup["signal_bar_ts"], fetched.get(symbol, {}))
+            minute_activity_audit["verified" if activity is not None else "unverified"] += 1
+            if activity is not None and (activity["active_minutes"] < 3 or activity["newest_traded_minute"] > 2):
+                portfolio_rejects["quiet_signal_candle"] += 1
+                mark_setup_blocked(setup_id, "quiet_signal_candle")
+                log.info("Native stock minute activity refused setup=%s instrument=%s minutes=%s age_minutes=%s",
+                         setup_id, symbol, activity["active_minutes"], activity["newest_traded_minute"])
+                continue
             candidates.append((analysis, setup_id))
         except Exception as exc:
             log.warning("Native X-Perp setup failed for %s: %s", symbol, exc)
     publish_rejects = {}
+    strategy_audit["closed_minute_activity"] = minute_activity_audit
     published = _publish_stock_venue_candidates(
         candidates, open_direction_counts, publish_rejects, instruments=instruments)
     _record_candidate_decision_books(candidates)

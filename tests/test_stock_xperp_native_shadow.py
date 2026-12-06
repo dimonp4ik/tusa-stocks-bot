@@ -332,7 +332,14 @@ def test_native_analysis_stays_paper_when_forward_gate_is_closed():
     assert analysis["_shadow_only"] is True
 
 
-def test_native_scan_publishes_only_paper_candidate_contract():
+@pytest.mark.parametrize("activity,published", [
+    (None, True),
+    ({"active_minutes": 3, "newest_traded_minute": 2}, True),
+    ({"active_minutes": 2, "newest_traded_minute": 1}, False),
+    ({"active_minutes": 10, "newest_traded_minute": 3}, False),
+    ({"active_minutes": 0, "newest_traded_minute": None}, False),
+])
+def test_native_scan_checks_confirmed_minute_activity_before_publication(activity, published):
     symbols = sorted(AUDITED_SYMBOLS)[:10]
     setup = native_shadow_setups(universe(), now=119 * 900 + 901)[0]
     with patch.object(main, "_native_xperp_daily_loss_pause", return_value=False), \
@@ -345,20 +352,47 @@ def test_native_scan_publishes_only_paper_candidate_contract():
             patch.object(main, "get_xperp_price", return_value=100.0), \
             patch.object(main, "log_setup_candidate_once", return_value=7), \
             patch.object(main, "_venue_signal_on_cooldown", return_value=False), \
+            patch.object(main, "_native_closed_minute_activity", return_value=activity), \
+            patch.object(main, "mark_setup_blocked") as blocked, \
             patch.object(main, "_persist_native_scan_audit") as persist, \
             patch.object(main, "_publish_stock_venue_candidates",
-                         return_value=1) as publish:
+                         return_value=int(published)) as publish:
         main._run_native_xperp_shadow_scan()
     candidates, exposure, diagnostics = publish.call_args.args
     assert exposure == {"LONG": 0, "SHORT": 0}
     assert diagnostics == {}
-    assert len(candidates) == 1
-    analysis, setup_id = candidates[0]
-    assert setup_id == 7
-    assert analysis["source"] == "stock_xperp_native_shadow"
-    assert analysis["_shadow_only"] is True
     audit = persist.call_args.args[0]
+    assert audit["strategy"]["closed_minute_activity"] == {
+        "verified": int(activity is not None), "unverified": int(activity is None),
+    }
+    assert audit["portfolio_rejects"]["quiet_signal_candle"] == int(not published)
+    if published:
+        assert len(candidates) == 1
+        analysis, setup_id = candidates[0]
+        assert setup_id == 7
+        assert analysis["source"] == "stock_xperp_native_shadow"
+        assert analysis["_shadow_only"] is True
+        blocked.assert_not_called()
+    else:
+        assert candidates == []
+        blocked.assert_called_once_with(7, "quiet_signal_candle")
     assert audit["publish_rejects"] == {}
+
+
+def test_native_closed_minute_activity_requires_matching_confirmed_contract_volume():
+    begin = 900
+    rows = [tuple((str((begin + offset) * 1000), '100', '100', '100', '100',
+                   '1' if offset in (60, 660, 840) else '0', '0', '0', '1'))
+            for offset in range(0, 900, 60)]
+    frame = {"time": [begin], "confirmed": [1], "volume": [300.], "volume_contracts": [3.]}
+    with patch('src.binance_client.get_xperp_entry_minutes', return_value=tuple(reversed(rows))) as get:
+        result = main._native_closed_minute_activity('MSTRUSDT', begin, frame)
+        assert result["active_minutes"] == 3
+        assert result["newest_traded_minute"] == 1
+        get.assert_called_once_with('MSTRUSDT', begin, begin + 900)
+        assert main._native_closed_minute_activity('MSTRUSDT', begin, dict(frame, volume_contracts=[4.])) is None
+        assert main._native_closed_minute_activity('MSTRUSDT', begin, dict(frame, confirmed=[0])) is None
+        assert get.call_count == 2
 
 
 def test_native_status_explains_recent_decisions_and_open_rows():
