@@ -12,7 +12,7 @@ from src.shared_capacity_transport import CapacityUnavailable
 def entry_harness(prepare=True,reserve_error=False,begin_error=False,expire=False,
                   refresh_ask=None, *, native_direction=None, backing_level=None,
                   submit_allowed=True, latest_equity=None, resize_allowed=True,
-                  dispatch_delay=None, refusal_code=None, previous_position=None):
+                  dispatch_delay=None, refusal_code=None, previous_position=None, execution_book=None):
     spec=dict(ctVal=1,lotSz=.001,minSz=.001,tickSz=.01)
     sig=dict(id=1,symbol='TEST',direction='LONG',entry_price=100,sl=98,tp1=102,tp2=110)
     if native_direction is not None:
@@ -47,6 +47,8 @@ def entry_harness(prepare=True,reserve_error=False,begin_error=False,expire=Fals
         stack.enter_context(patch.object(at, 'AUTOTRADE_MAX_DRAWDOWN', .03))
         if latest_equity is not None:
             at.okx.get_balance.side_effect = [(True, 128.), (True, latest_equity)]
+        if execution_book is not None:
+            at.okx.get_order_book.return_value = dict(execution_book, ts=time.time()*1000)
         if previous_position is not None:
             old = dict(id=19, user_id=7, inst_id="OTHER-X", status="OPEN")
             own = dict(id=91, user_id=7, inst_id="TEST-X", status="ENTRY_PENDING")
@@ -99,6 +101,18 @@ def test_shared_network_failure_closes_only_unsent_intent_and_never_places_order
 def test_unready_coordinator_refuses_before_creating_entry():
     _,create,mark,close,order=entry_harness(prepare=False)
     create.assert_not_called();mark.assert_not_called();close.assert_not_called();order.assert_not_called()
+
+
+def test_depth_rejection_shows_fill_price_range_before_any_claim_or_order():
+    book = dict(bids=[[99.99, 10]], asks=[[100.01, .2], [100.07, 10]])
+    shared, create, mark, _, order = entry_harness(execution_book=book)
+    create.assert_not_called()
+    shared.reserve.assert_not_called()
+    mark.assert_not_called()
+    order.assert_not_called()
+    message = shared.skip.call_args.args[4]
+    assert "среднее" in message
+    assert "по худшей цене 0.0600%, предел 0.0500%" in message
 
 
 def test_reservation_refusal_reports_position_limit_and_sends_no_order():

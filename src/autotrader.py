@@ -548,8 +548,9 @@ def _open_for_account_locked(
         return
 
     # Refresh executable depth after leverage setup; last-trade prices may be stale.
-    from src.execution_guard import (MAX_BOOK_AGE_MS, execution_quote, execution_quote_with_retry, order_book_snapshot,
-                                     SpreadLimitError, validate_book_freshness)
+    from src.execution_guard import (DepthSlippageLimitError, MAX_BOOK_AGE_MS, SpreadLimitError,
+                                     execution_quote, execution_quote_with_retry, order_book_snapshot,
+                                     validate_book_freshness)
 
     def size_for_price(price):
         return okx.calc_contracts(margin, AUTOTRADE_LEVERAGE, price, spec)
@@ -590,6 +591,9 @@ def _open_for_account_locked(
         if isinstance(exc, SpreadLimitError):
             friendly += (f" ({exc.measured * 100:.4f}%, лимит "
                          f"{exc.limit * 100:.4f}%; 3 проверки)")
+        elif isinstance(exc, DepthSlippageLimitError):
+            friendly += (f" (среднее {exc.average * 100:.4f}%, по худшей цене "
+                         f"{exc.worst * 100:.4f}%, предел {exc.limit * 100:.4f}%)")
         _entry_skip(
             uid, sig, inst_id, friendly,
             f"ℹ️ Автотрейдинг: {disp} пропущен — {friendly}.")

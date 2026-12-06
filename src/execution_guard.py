@@ -14,6 +14,14 @@ class SpreadLimitError(ValueError):
         self.limit = limit
 
 
+class DepthSlippageLimitError(ValueError):
+    def __init__(self, *, worst, average, limit):
+        super().__init__('depth slippage exceeds limit')
+        self.worst = worst
+        self.average = average
+        self.limit = limit
+
+
 def execution_quote_with_retry(fetch_book, direction, contracts, *, clock_ms,
                                sleep=time.sleep, attempts=3, retry_delay=.2,
                                deadline_ms=None, size_for_price=None):
@@ -142,7 +150,9 @@ def execution_quote(book, direction, contracts, now_ms, *, max_age_ms=MAX_BOOK_A
             average, worst = walk_depth(levels, contracts)
     sign=1 if direction=='LONG' else -1
     slip=sign*(worst/best-1)
-    if slip>max_slippage:raise ValueError('depth slippage exceeds limit')
+    if slip > max_slippage:
+        raise DepthSlippageLimitError(
+            worst=slip, average=sign * (average / best - 1), limit=max_slippage)
     return ExecutionQuote(best,average,worst,spread,slip,contracts)
 
 
