@@ -2187,6 +2187,11 @@ def get_today_max_loss_streak(day_start_ts: float,
     winner closes, especially when several open signals are resolved in one
     monitor cycle.
     """
+    return get_route_daily_risk(day_start_ts, reason_prefix)["max_loss_streak"]
+
+
+def get_route_daily_risk(day_start_ts: float, reason_prefix: str | None = None) -> dict:
+    """Replay the day's closures in order to recover a prior loss limit crossing."""
     query = (
         "SELECT status, realized_r FROM signals "
         "WHERE closed_at IS NOT NULL AND closed_at >= ?"
@@ -2199,30 +2204,24 @@ def get_today_max_loss_streak(day_start_ts: float,
     with _conn() as c:
         rows = c.execute(query, values).fetchall()
     current = maximum = 0
+    cumulative = minimum = 0.0
     for row in rows:
-        realized = row["realized_r"]
-        lost = ((realized is not None and float(realized) < 0)
+        value = row["realized_r"]
+        realized = float(value) if value is not None else None
+        lost = ((realized is not None and realized < 0)
                 or (realized is None and row["status"] == "SL_HIT"))
         current = current + 1 if lost else 0
         maximum = max(maximum, current)
-    return maximum
+        if realized is not None and math.isfinite(realized):
+            cumulative += realized
+            minimum = min(minimum, cumulative)
+    return {"total_r": cumulative, "minimum_r": minimum, "max_loss_streak": maximum}
 
 
 def get_today_realized_r(day_start_ts: float,
                          reason_prefix: str | None = None) -> float:
     """Sum exact realized R for closed rows in the current UTC day/route."""
-    query = (
-        "SELECT realized_r FROM signals "
-        "WHERE closed_at IS NOT NULL AND closed_at >= ?"
-    )
-    values: list[object] = [day_start_ts]
-    if reason_prefix:
-        query += " AND reason LIKE ?"
-        values.append(f"{reason_prefix}%")
-    with _conn() as c:
-        rows = c.execute(query, values).fetchall()
-    return float(sum(float(row["realized_r"])
-                     for row in rows if row["realized_r"] is not None))
+    return get_route_daily_risk(day_start_ts, reason_prefix)["total_r"]
 
 
 def get_route_live_readiness(source: str, window: int = 20,

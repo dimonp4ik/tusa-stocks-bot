@@ -91,9 +91,9 @@ from src.db import (
     get_unresolved_shadow_exit_variants, mark_shadow_exit_variant_resolved,
     at_add_allowed, at_remove, at_get, at_all_allowed, at_set_keys, at_set_mode,
     at_set_active, at_set_balance, at_set_tp1_close_pct,
-    get_today_sl_streak, get_today_loss_streak, get_today_max_loss_streak,
+    get_today_sl_streak, get_today_loss_streak,
     get_recent_signals,
-    get_today_realized_r, get_signal_by_id,
+    get_route_daily_risk, get_signal_by_id,
     get_route_live_readiness,
     record_setup_decision_book, get_book_factor_stats,
 )
@@ -943,13 +943,13 @@ def status():
     day_start = int(time.time() // 86400) * 86400
     route = "Native stock X-Perp shadow"
     try:
-        native_day_r = get_today_realized_r(day_start, route)
+        native_risk = get_route_daily_risk(day_start, route)
         native_loss_streak = get_today_loss_streak(day_start, route)
-        native_max_loss_streak = get_today_max_loss_streak(day_start, route)
         risk_text = (
-            f"Native UTC-day: {native_day_r:+.2f}R; "
+            f"Native UTC-day: {native_risk['total_r']:+.2f}R; "
+            f"intraday low {native_risk['minimum_r']:+.2f}R; "
             f"loss streak {native_loss_streak}; "
-            f"max streak {native_max_loss_streak}; "
+            f"max streak {native_risk['max_loss_streak']}; "
             f"paused {'yes' if _native_xperp_daily_loss_pause() else 'no'}. ")
         regime_text = (
             "Premarket regime paused "
@@ -3311,15 +3311,13 @@ def _native_xperp_daily_loss_pause() -> bool:
     if latched_day == day_start:
         return True
 
-    route = "Native stock X-Perp shadow"
+    risk = get_route_daily_risk(day_start, "Native stock X-Perp shadow")
     streak_pause = (
         NATIVE_XPERP_LOSS_PAUSE_STREAK > 0
-        and get_today_max_loss_streak(day_start, route)
-        >= NATIVE_XPERP_LOSS_PAUSE_STREAK)
+        and risk["max_loss_streak"] >= NATIVE_XPERP_LOSS_PAUSE_STREAK)
     net_pause = (
         NATIVE_XPERP_DAILY_LOSS_R_CAP > 0
-        and get_today_realized_r(day_start, route)
-        <= -NATIVE_XPERP_DAILY_LOSS_R_CAP)
+        and risk["minimum_r"] <= -NATIVE_XPERP_DAILY_LOSS_R_CAP)
     paused = streak_pause or net_pause
     if paused:
         set_bot_state(_NATIVE_XPERP_PAUSE_DAY_KEY, str(day_start))
