@@ -464,11 +464,21 @@ class ExchangeTests(unittest.TestCase):
         self.assertEqual(at._margin_for(dict(size_mode='fixed', size_value=3), 130), 0.0)
 
     def test_entry_order_is_market(self):
-        with patch.object(okx, '_request', return_value=(True, [{'ordId': '42'}])) as request:
+        with patch.object(okx, '_request', return_value=(True, [{'ordId': '42', 'clOrdId': 'stock123'}])) as request:
             self.assertEqual(okx.place_market_entry(
                 {}, 'TEST', 'LONG', 1, 'stock123'), (True, '42'))
         self.assertEqual(request.call_args.kwargs['body']['ordType'], 'market')
         self.assertEqual(request.call_args.kwargs['body']['clOrdId'], 'stock123')
+
+    def test_bad_market_ack_is_ambiguous_and_submitted_only_once(self):
+        for payload in ([], None, [{'ordId': '', 'clOrdId': 'test123'}],
+                        [{'ordId': '42'}], [{'ordId': '42', 'clOrdId': 'other'}],
+                        [{'ordId': '42', 'clOrdId': 'test123'}, {'ordId': '43'}]):
+            with self.subTest(payload=payload), patch.object(okx, '_request', return_value=(True, payload)) as request:
+                accepted, error = okx.place_market_entry({}, 'TEST', 'LONG', 1, 'test123')
+                self.assertFalse(accepted)
+                self.assertTrue(okx.is_ambiguous_request_error(error))
+                request.assert_called_once()
 
     def test_order_lookup_requires_matching_client_id(self):
         row = {'ordId': '42', 'clOrdId': 'stock123', 'state': 'filled'}

@@ -432,17 +432,15 @@ def place_market_entry(creds: dict, inst_id: str, direction: str, sz: float,
                         body=body, deadline_ms=deadline_ms)
     if not ok:
         return False, data
-    try:
-        return True, data[0]["ordId"]
-    except Exception as e:
-        # The exchange call itself SUCCEEDED (outer code 0) - only pulling
-        # the id out of the response failed. Keeping True is right: the
-        # order exists. But an empty id means this order can never be
-        # amended or cancelled again, which for a protection order means
-        # its trail silently freezes for the life of the trade. Should not
-        # be reachable; say so loudly if it ever is.
-        _log.error(f"OKX response parsed empty, order id lost: {e}")
-        return True, ""
+    if isinstance(data, list) and len(data) == 1 and isinstance(data[0], dict):
+        order = data[0]
+        order_id = order.get("ordId")
+        if (isinstance(order_id, str) and order_id.strip()
+                and (not client_order_id or order.get("clOrdId") == str(client_order_id))):
+            return True, order_id
+    # OKX may have accepted the order. Reconcile by the durable client ID and
+    # exchange position before treating this as a fill or a rejection.
+    return False, "request failed: unverified OKX market entry acknowledgement"
 
 
 def get_order_by_client_id(creds: dict, inst_id: str,
