@@ -74,6 +74,7 @@ def test_native_mixed_anchor_outcome_cannot_open_live(database):
         state = main._execution_state_text()
         assert '19 из 20 исходов' in state
         assert 'некорректных уровней входа/стопа 1' in state
+        assert '+16.72R после затрат по 19 оценённым сделкам' in state
     with sqlite3.connect(database) as c:
         c.execute('UPDATE signals SET sl = 101 WHERE closed_at = 20')
     assert db.get_route_live_readiness(SOURCE)['ready']

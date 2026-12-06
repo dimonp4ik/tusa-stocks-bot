@@ -192,10 +192,15 @@ def _execution_state_text() -> str:
     missing_geometry = health.get('missing_geometry', 0)
     if missing_outcomes or missing_geometry:
         confirmed = health['resolved'] - missing_geometry
+        priced = [net for trades in health.get('by_direction', {}).values() for _, net in trades]
+        measured_result = (
+            f" · {math.fsum(priced):+.2f}R после затрат по {len(priced)} оценённым сделкам"
+            if priced else ""
+        )
         return ("ЗАЩИТНАЯ ПАУЗА: сигналы считаются в PAPER, реальные входы "
                 f"не открываются · корректные данные у {confirmed} из {health['window']} исходов"
                 f" · неподтверждённых исходов {missing_outcomes}, "
-                f"некорректных уровней входа/стопа {missing_geometry}")
+                f"некорректных уровней входа/стопа {missing_geometry}{measured_result}")
     if health['total_r'] > STOCK_LIVE_FORWARD_MIN_TOTAL_R and health.get('total_price_return', 1.) <= 1e-12:
         evidence = " · положительные R не подтверждены ценовым результатом модели"
     elif net_r is not None and health["resolved"] >= health["window"] and (
