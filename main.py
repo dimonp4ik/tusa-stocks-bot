@@ -750,7 +750,10 @@ def _native_scan_status_text() -> str:
                 state = f"предыдущая проверка · {state}"
             if int(item.get("resolved") or 0):
                 outcome = item.get("outcome") or "закрыт"
-                state += f" · модель сигнала {outcome}" if sent else f" · модель пропущенного входа {outcome}"
+                if sent:
+                    state += f" · модель сигнала {outcome}"
+                else:
+                    state += f" · движение от цены сигнала {outcome} · без сделки"
             recent_parts.append(
                 f"{item.get('symbol', '?')} {item.get('direction', '?')} {state}")
         recent_text = ("\nПоследние решения: " + "; ".join(recent_parts)

@@ -455,7 +455,7 @@ def test_native_status_explains_recent_decisions_and_open_rows():
     assert "повтор свечи 1" in text
     assert "OPENUSDT LONG OPEN 0.0ч stock_xperp_native_shadow" in text
     assert ("TESTUSDT SHORT предыдущая проверка · вход пропущен · спред в стакане выше допуска"
-            " · модель пропущенного входа SL") in text
+            " · движение от цены сигнала SL · без сделки") in text
     assert "CURRENTUSDT LONG вход пропущен · кулдаун" in text
     assert "SENTUSDT LONG сигнал опубликован · модель сигнала TP2" in text
     assert "Закрыто 24ч: SL_HIT 1, TP2_HIT 1" in text
