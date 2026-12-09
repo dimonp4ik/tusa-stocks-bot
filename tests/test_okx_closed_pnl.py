@@ -52,6 +52,20 @@ def test_repeated_position_id_and_multiple_closes_are_not_counted_twice():
     assert "-0.7550 USDC" in pnl.format_closed_pnl(report)
 
 
+def test_full_adl_does_not_hide_report_and_partial_adl_does_not_count_as_closed():
+    full = position(0, pnl_value="-1.25", kind="6")
+    open_adl = position(1, pnl_value="100", kind="5")
+    normal = position(2, pnl_value="0.50")
+    fills = lifecycle(full, "local-adl", 200) + lifecycle(normal, "local-normal", 100)
+    fills[0]["subType"] = "125"
+    registered = {"local-adl": (INSTRUMENT, "LONG"), "local-normal": (INSTRUMENT, "LONG")}
+    report = pnl.reconcile(lambda path, _: (True, [full, open_adl, normal] if path == pnl._HISTORY else fills),
+                           registered, now_ms=NOW)
+    assert report["account"] == report["bot"] == {"USDC": Decimal("-0.75")}
+    assert report["positions"] == report["matched"] == 2
+    assert report["partial"] == 1
+
+
 def test_mixed_entry_identity_preserves_account_only():
     row = position(0, pnl_value="0.90")
     fills = lifecycle(row, "local", 101)

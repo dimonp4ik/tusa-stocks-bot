@@ -14,8 +14,9 @@ _PAGE = 100
 _MAX_PAGES = 8
 _DAY_MS = 86_400_000
 _TOLERANCE_MS = 1000
-_CLOSE_TYPES = {"2", "3", "5"}
-_PARTIAL_TYPES = {"1", "4"}
+# OKX distinguishes partial ADL from full ADL in position history.
+_CLOSE_TYPES = {"2", "3", "6"}
+_PARTIAL_TYPES = {"1", "4", "5"}
 _CLOSING = {"long": {"5", "100", "104", "112", "125"},
             "short": {"6", "101", "105", "113", "126"}}
 _CURRENCY = re.compile(r"[A-Z][A-Z0-9]{1,9}\Z")
