@@ -67,6 +67,7 @@ from src.drawdown_recovery import (
 )
 from src import okx_trader as okx
 from src.shared_capacity_runtime import ReservationRefused, SharedCapacityRuntime
+from src.entry_execution import confirmed_last_fill_ms, is_terminal_entry_order
 from src.binance_client import get_xperp_instruments
 
 log = logging.getLogger(__name__)
@@ -765,32 +766,24 @@ def _open_for_account_locked(
         if ambiguous:
             recovered, order = okx.get_order_by_client_id(
                 creds, inst_id, client_order_id)
-            if (recovered and str(order.get("state") or "").lower()
-                    in {"live", "partially_filled", "filled"}):
-                ok, ord_id = True, str(order.get("ordId") or client_order_id)
+            entry = dict(inst_id=inst_id, client_order_id=client_order_id,
+                         direction=sig["direction"], entry_submit_started_at=submitted_at)
+            if (recovered and confirmed_last_fill_ms(order, entry, time.time()) is not None
+                    and okx.matching_entry_position(creds, inst_id, entry["direction"], order)):
+                ok, ord_id = True, order["ordId"]
                 log.warning("autotrade recovered lost entry response %s %s: %s",
                             uid, inst_id, ord_id)
             else:
-                pos_ok, current_size = okx.get_position_size(creds, inst_id)
-                if pos_ok and current_size > 0:
-                    ok, ord_id = True, client_order_id
-                    log.warning("autotrade recovered ambiguous entry from position %s %s",
-                                uid, inst_id)
-                else:
-                    # A transport timeout is not an exchange rejection. Keep a
-                    # durable unprotected row so the minute reconciler will
-                    # close a late-visible fill instead of forgetting it.
-                    _dm(uid, "\n".join([
-                        f"🚨 *Неопределённый ответ OKX по {disp}*",
-                        "",
-                        "Биржа не ответила на запрос открытия. Бот будет проверять "
-                        "счёт и автоматически закроет позицию, если она появилась.",
-                        "До проверки не открывай этот тикер вручную.",
-                        f"ID: `{client_order_id}`",
-                    ]))
-                    log.error("autotrade AMBIGUOUS ENTRY %s %s: %s; lookup=%s",
-                              uid, inst_id, ord_id, order)
-                    return
+                _dm(uid, "\n".join([
+                    f"🚨 *OKX ещё не подтвердил вход по {disp}*",
+                    "",
+                    "Бот ищет исполнение своей заявки. Если оно подтвердится, "
+                    "он закроет свою незавершённую позицию.",
+                    "До сверки проверь позицию на OKX и воздержись от входа по этому тикеру.",
+                    f"ID: `{client_order_id}`",
+                ]))
+                log.error("autotrade AMBIGUOUS ENTRY %s %s: %s", uid, inst_id, ord_id)
+                return
         if not ok:
             at_close_position(intent_id, "ENTRY_REJECTED", error=str(ord_id))
             log.warning(f"autotrade entry failed for {uid} {inst_id}: {ord_id}")
@@ -1245,6 +1238,31 @@ def _reconcile_partial_tp1(pos: dict, size: float, creds: dict) -> None:
         log.warning("TP1 reconciliation deferred pos#%s (%s)", pos["id"], type(exc).__name__)
 
 
+def _reconcile_pending_entry(pos: dict, size: float, creds: dict) -> None:
+    instrument = pos["inst_id"]
+    client_id = pos.get("client_order_id")
+    if not client_id:
+        return
+    found, order = okx.get_order_by_client_id(creds, instrument, client_id)
+    if not found or not is_terminal_entry_order(order, pos):
+        return
+    if size > 0:
+        if (confirmed_last_fill_ms(order, pos, time.time()) is None
+                or not okx.matching_entry_position(creds, instrument, pos["direction"], order)):
+            log.warning("pending entry does not match the visible position pos#%s", pos["id"])
+            return
+        closed, err = okx.close_position_market(creds, instrument)
+        if not closed:
+            log.error("pending entry recovery close failed pos#%s: %s", pos["id"], err)
+            _dm(pos["user_id"], f"🚨 *{instrument}*: OKX подтвердил исполнение заявки бота, "
+                "но пока не подтвердил закрытие. Проверь позицию на OKX.")
+        return
+    # Keep the reservation until the entry is terminal and a fresh read confirms flatness.
+    ok, current_size = okx.get_position_size(creds, instrument)
+    if ok and current_size == 0 and _clear_closed_protection(pos, creds):
+        at_close_position(pos["id"], "ENTRY_TERMINAL_FLAT")
+
+
 def poll_exchange_closes() -> None:
     """Every monitor cycle: check the REAL position size on the exchange for
     every DB-open autotrade position. The exchange-side OCO closes the
@@ -1274,54 +1292,7 @@ def poll_exchange_closes() -> None:
             if not ok:
                 continue   # transient API error — retry next cycle
             if pending_entry:
-                if size > 0:
-                    closed, err = okx.close_position_market(
-                        creds, pos["inst_id"])
-                    if not closed:
-                        closed, err = okx.close_position_market(
-                            creds, pos["inst_id"])
-                    if not closed:
-                        log.error("pending entry recovery close failed pos#%s: %s",
-                                  pos["id"], err)
-                        _dm(pos["user_id"], "\n".join([
-                            f"🚨 *СРОЧНО: {pos['inst_id']} осталась открыта*",
-                            "Незавершённый вход найден после сбоя, но закрытие не подтверждено.",
-                            "Закрой позицию вручную на OKX.",
-                            f"`{err}`",
-                        ]))
-                        continue
-                    # A close acknowledgement does not confirm flatness.
-                    # Keep the intent and protection until a later poll
-                    # sees the entry order terminal and OKX flat.
-                    if pos.get("client_order_id"):
-                        continue
-                    if pos.get("sl_algo_id"):
-                        okx.cancel_protection(
-                            creds, pos["inst_id"], pos["sl_algo_id"])
-                    if pos.get("tp1_algo_id"):
-                        okx.cancel_protection(
-                            creds, pos["inst_id"], pos["tp1_algo_id"])
-                    at_close_position(pos["id"], "ENTRY_RECOVERY_CLOSED")
-                    _dm(pos["user_id"],
-                        f"🤖 *{pos['inst_id']}*: найден незавершённый вход после сбоя; "
-                        "позиция закрыта для безопасности.")
-                    continue
-                # A flat position does not prove that an ambiguous market
-                # order cannot still fill. Keep the intent until OKX confirms
-                # a terminal order state, then recheck the position.
-                client_id = pos.get("client_order_id")
-                if not client_id:
-                    continue
-                found, order = okx.get_order_by_client_id(
-                    creds, pos["inst_id"], client_id)
-                if not found or order.get("state") not in {"filled", "canceled"}:
-                    continue
-                ok2, size2 = okx.get_position_size(creds, pos["inst_id"])
-                if not ok2 or size2 > 0:
-                    continue
-                if not _clear_closed_protection(pos, creds):
-                    continue
-                at_close_position(pos["id"], "ENTRY_TERMINAL_FLAT")
+                _reconcile_pending_entry(pos, size, creds)
                 continue
             if size > 0:
                 # The engine marks a signal closed BEFORE mirroring that close

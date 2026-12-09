@@ -5,6 +5,18 @@ from contextlib import ExitStack
 from unittest.mock import patch
 from src import autotrader as at
 
+
+def entry_receipt(client_id, **changes):
+    return dict(dict(instId='TEST', clOrdId=client_id, ordId='42', state='filled',
+                     ordType='market', tdMode='isolated', side='buy', reduceOnly='false',
+                     accFillSz='.01', fillTime=str(round(at.time.time() * 1000)), tradeId='431'),
+                **changes)
+
+
+def entry_position(**changes):
+    return dict(dict(instId='TEST', pos='.01', posSide='net', mgnMode='isolated', tradeId='431'),
+                **changes)
+
 class UnprotectedPositionTests(unittest.TestCase):
     def test_lost_market_response_is_persisted_for_reconciliation(self):
         for error in ("request failed: timed out", "Request timeout (code 50004)"):
@@ -143,7 +155,10 @@ class UnprotectedPositionTests(unittest.TestCase):
             with self.subTest(mode=mode):
                 self._check_recovered_order_protection(mode, stop)
 
-    def _check_recovered_order_protection(self, mode, stop):
+    def test_unrelated_position_does_not_get_protection_after_ambiguous_request(self):
+        self._check_recovered_order_protection(False, 98, related=False)
+
+    def _check_recovered_order_protection(self, mode, stop, related=True):
         spec=dict(ctVal=1,lotSz=.001,minSz=.001,tickSz=.01)
         sig=dict(id=1,symbol='TEST',direction='LONG',entry_price=100,sl=98,tp1=102,tp2=110)
         sig["strategy_stop_on_close"] = mode
@@ -159,9 +174,13 @@ class UnprotectedPositionTests(unittest.TestCase):
                 ('ensure_leverage',(True,None)),('get_position_avg_px',100),
                 ('get_order_book',{'ts':at.time.time()*1000,'bids':[[99.99,1000]],'asks':[[100.01,1000]]}),
                 ('place_market_entry',(False,'request failed: timed out')),
-                ('get_order_by_client_id',(True,{'ordId':'42','state':'filled'})),
                 ('place_protection_oco',(True,'algo'))]:
                 stack.enter_context(patch.object(at.okx,name,return_value=value))
+            stack.enter_context(patch.object(
+                at.okx, 'get_order_by_client_id',
+                side_effect=lambda _, inst, client_id: (True, entry_receipt(client_id))))
+            snapshot = [entry_position(tradeId='431' if related else '555')]
+            stack.enter_context(patch.object(at.okx, '_request', return_value=(True, snapshot)))
             stack.enter_context(patch.object(
                 at.okx,'get_position_size',side_effect=[(True,0),(True,.01)]))
             stack.enter_context(patch.object(at, 'at_mark_entry_submitting', return_value=True))
@@ -175,6 +194,12 @@ class UnprotectedPositionTests(unittest.TestCase):
                 raise RuntimeError('simulated shadow observer failure')
             stack.enter_context(patch('src.factor_exposure_observer.record',side_effect=fail_observation))
             at._open_for_user(dict(user_id=7,size_mode='percent',size_value=3),sig,'TEST','TEST')
+        if not related:
+            protect.assert_not_called()
+            update.assert_not_called()
+            activate.assert_not_called()
+            self.assertEqual(observed, [])
+            return
         self.assertEqual(observed, [(91, True, True)])
         protect.assert_called_once()
         update.assert_called_once()
@@ -237,7 +262,8 @@ class UnprotectedPositionTests(unittest.TestCase):
 
     def test_reconciler_closes_stale_pending_fill(self):
         pos=dict(id=2,user_id=7,inst_id='TEST',signal_id=3,
-                 status='ENTRY_PENDING',opened_at=0,sl_algo_id='',
+                 status='ENTRY_PENDING',direction='LONG',sl_algo_id='',
+                 entry_submit_started_at=at.time.time()-600,
                  tp1_algo_id=None,sz=.01,client_order_id='entry123')
         with ExitStack() as stack:
             stack.enter_context(patch.object(at,'AUTOTRADE_ENABLED',True))
@@ -245,27 +271,30 @@ class UnprotectedPositionTests(unittest.TestCase):
             stack.enter_context(patch.object(at,'at_get',return_value={'user_id':7}))
             stack.enter_context(patch.object(at,'_creds_of',return_value={'test':True}))
             stack.enter_context(patch.object(at,'_dm'))
-            stack.enter_context(patch.object(at.okx,'get_position_size',side_effect=[(True,.01), (True,0), (True,0), (True,0)]))
+            stack.enter_context(patch.object(at.okx,'get_position_size',side_effect=[(True,.01), (True,.01), (True,.01), (True,0), (True,0)]))
             close=stack.enter_context(patch.object(at.okx,'close_position_market',return_value=(True,None)))
             record=stack.enter_context(patch.object(at,'at_close_position'))
-            lookup = stack.enter_context(patch.object(
-                at.okx, 'get_order_by_client_id',
-                side_effect=[(True, {'state': 'partially_filled'}),
-                             (True, {'state': 'filled'})]))
+            receipt = entry_receipt('entry123')
+            stack.enter_context(patch.object(at.okx, 'get_order_by_client_id', side_effect=[
+                (True, dict(receipt, state='partially_filled')), (True, receipt),
+                (True, receipt), (True, receipt),
+            ]))
+            stack.enter_context(patch.object(at.okx, '_request', side_effect=[
+                (True, [entry_position(tradeId='555')]), (True, [entry_position()]),
+            ]))
+            at.poll_exchange_closes()
+            close.assert_not_called()
+            at.poll_exchange_closes()
+            close.assert_not_called()
             at.poll_exchange_closes()
             close.assert_called_once()
             record.assert_not_called()
-            lookup.assert_not_called()
-
-            at.poll_exchange_closes()
-            record.assert_not_called()
-
             at.poll_exchange_closes()
         record.assert_called_once_with(2, 'ENTRY_TERMINAL_FLAT')
 
     def test_reconciler_retires_stale_pending_nonfill(self):
         pos=dict(id=2,user_id=7,inst_id='TEST',signal_id=3,
-                 status='ENTRY_PENDING',opened_at=0,sl_algo_id='',
+                 status='ENTRY_PENDING',opened_at=0,direction='LONG',sl_algo_id='',
                  tp1_algo_id=None,sz=.01,client_order_id='entry123')
         with ExitStack() as stack:
             stack.enter_context(patch.object(at,'AUTOTRADE_ENABLED',True))
@@ -280,7 +309,7 @@ class UnprotectedPositionTests(unittest.TestCase):
                 at.okx, 'get_order_by_client_id', return_value=(False, 'unknown')))
             at.poll_exchange_closes()
             record.assert_not_called()
-            lookup.return_value = (True, {'state': 'canceled'})
+            lookup.return_value = (True, entry_receipt('entry123', state='canceled', accFillSz='0'))
             at.poll_exchange_closes()
         self.assertEqual(size.call_count,3)
         close.assert_not_called()

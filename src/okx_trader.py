@@ -294,6 +294,38 @@ def get_position_size(creds: dict, inst_id: str) -> tuple:
         return False, f'position parse failed: {exc}'
 
 
+def matching_entry_position(creds: dict, inst_id: str, direction: str, order: dict) -> bool:
+    """Match the open isolated position to this terminal order's last trade."""
+    trade_id = order.get('tradeId')
+    if not isinstance(trade_id, str) or not trade_id.isascii() or not trade_id.isdecimal() or not trade_id.strip('0'):
+        return False
+    ok, positions = _request(creds, 'GET', '/api/v5/account/positions', params={'instId': inst_id})
+    if not ok or not isinstance(positions, list):
+        return False
+    try:
+        filled = float(order['accFillSz'])
+        active = []
+        for row in positions:
+            if row['instId'] != inst_id:
+                return False
+            size = float(row['pos'])
+            if not math.isfinite(size):
+                return False
+            if size != 0:
+                active.append((row, size))
+        if len(active) != 1 or not math.isfinite(filled) or filled <= 0:
+            return False
+        row, size = active[0]
+        side = row['posSide']
+        if side == 'net':
+            side = 'short' if size < 0 else 'long'
+        return (side in ('long', 'short') and side.upper() == direction
+                and row['mgnMode'] == 'isolated' and row['tradeId'] == trade_id
+                and math.isclose(abs(size), filled, rel_tol=1e-9))
+    except (TypeError, ValueError, KeyError, OverflowError):
+        return False
+
+
 def pending_entries_clear(creds: dict, *, inst_id: str | None = None) -> tuple:
     """Require a complete pending-order view for the requested scope."""
     params = {"limit": "100"}

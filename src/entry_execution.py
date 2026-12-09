@@ -11,15 +11,19 @@ from src import okx_trader as okx
 log = logging.getLogger(__name__)
 
 
-def confirmed_last_fill_ms(order, position, now):
+def is_terminal_entry_order(order, position):
     direction = position['direction']
-    if direction not in ('LONG', 'SHORT') or not isinstance(order, dict):
-        return None
-    if (order.get('instId') != position['inst_id'] or order.get('clOrdId') != position['client_order_id']
-            or not order.get('ordId') or order.get('ordType') != 'market' or order.get('tdMode') != 'isolated'
-            or order.get('side') != ('buy' if direction == 'LONG' else 'sell')
-            or order.get('state') not in ('filled', 'canceled')
-            or str(order.get('reduceOnly', 'false')).lower() != 'false'):
+    return (direction in ('LONG', 'SHORT') and isinstance(order, dict)
+            and bool(position.get('client_order_id')) and bool(order.get('ordId'))
+            and order.get('instId') == position['inst_id'] and order.get('clOrdId') == position['client_order_id']
+            and order.get('ordType') == 'market' and order.get('tdMode') == 'isolated'
+            and order.get('side') == ('buy' if direction == 'LONG' else 'sell')
+            and order.get('state') in ('filled', 'canceled')
+            and str(order.get('reduceOnly', 'false')).lower() == 'false')
+
+
+def confirmed_last_fill_ms(order, position, now):
+    if not is_terminal_entry_order(order, position):
         return None
     try:
         filled = float(order['accFillSz'])
