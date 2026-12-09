@@ -57,10 +57,13 @@ def audit_entry_fills():
                 tp1_time = position['tp1_hit_at']
                 close_time = position['signal_closed_at']
                 log.info('entry fill confirmed signal=%s inst=%s last_fill_ms=%s published_to_fill_ms=%s '
-                         'submit_to_fill_ms=%s tp1_observed_before_last_fill=%s close_observed_before_last_fill=%s',
+                         'submit_to_fill_ms=%s tp1_observed_before_last_fill=%s close_observed_before_last_fill=%s '
+                         'direction=%s signal_entry_bar_s=%s plan_entry=%s plan_sl=%s plan_tp1=%s plan_tp2=%s',
                          position['signal_id'], position['inst_id'], fill_ms,
                          round(fill_ms-position['published_at']*1000),
                          round(fill_ms-position['entry_submit_started_at']*1000),
-                         bool(tp1_time and tp1_time*1000 < fill_ms), bool(close_time and close_time*1000 < fill_ms))
+                         bool(tp1_time and tp1_time*1000 < fill_ms), bool(close_time and close_time*1000 < fill_ms),
+                         position['direction'], position.get('signal_entry_bar_s'), position.get('plan_entry'),
+                         position.get('plan_sl'), position.get('plan_tp1'), position.get('plan_tp2'))
         except Exception as exc:
             log.warning('Entry fill verification deferred (%s)', type(exc).__name__)

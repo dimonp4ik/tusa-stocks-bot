@@ -2751,7 +2751,9 @@ def at_entry_fill_checks(now: float) -> list:
         rows = c.execute("""
             SELECT p.id, p.user_id, p.signal_id, p.inst_id, p.direction, p.client_order_id,
                    p.entry_submit_started_at, s.opened_at AS published_at,
-                   s.tp1_hit_at, s.closed_at AS signal_closed_at
+                   s.tp1_hit_at, s.closed_at AS signal_closed_at,
+                   s.strategy_entry_bar_ts AS signal_entry_bar_s, s.entry_price AS plan_entry,
+                   s.sl AS plan_sl, s.tp1 AS plan_tp1, s.tp2 AS plan_tp2
             FROM autotrade_positions p
             JOIN signals s ON s.id = p.signal_id
             JOIN autotrade_users u ON u.user_id = p.user_id AND u.allowed = 1

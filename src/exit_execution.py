@@ -155,11 +155,11 @@ def audit_exit_fills():
                                'positive' if after_fees > 0 else 'negative' if after_fees < 0 else 'flat')
                 entry_at = datetime.fromtimestamp(position['entry_last_fill_ms']/1000, timezone.utc)
                 log.info('exit receipt verified signal=%s inst=%s broker_pnl=%s signal_status=%s '
-                         'tp1_filled=%s position=%s after_fees=%s entry_session=%s bot_market_exit=%s',
+                         'tp1_filled=%s position=%s after_fees=%s entry_session=%s bot_market_exit=%s last_exit_ms=%s',
                          position['signal_id'], position['inst_id'],
                          outcome, position['signal_status'], receipt['tp1_contracts'] > 0,
                          position['id'], net_outcome, xperp_underlying_phase(entry_at),
-                         receipt.get('bot_close_contracts', 0) > 0)
+                         receipt.get('bot_close_contracts', 0) > 0, receipt['last_exit_ms'])
         except (ValueError, TypeError, KeyError, ArithmeticError, OSError) as exc:
             log.warning('Exit fill verification deferred (%s)', type(exc).__name__)
 

@@ -70,3 +70,5 @@ def test_read_only_worker_persists_verified_last_fill_for_an_already_closed_posi
                                      (intent,)).fetchone()
     assert (stamp, status) == (round(now*1000), 'CLOSED')
     assert 'entry fill confirmed' in caplog.text and 'entry1' not in caplog.text
+    assert 'direction=LONG' in caplog.text
+    assert 'plan_entry=100.0 plan_sl=99.0 plan_tp1=101.0 plan_tp2=102.0' in caplog.text
