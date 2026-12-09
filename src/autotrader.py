@@ -916,10 +916,11 @@ def _open_for_account_locked(
                 tp1_line = (f"На TP1 ({tp1_px}) закроется {_pct_s} "
                             f"({okx._fmt_sz(raw_tp1_sz)} из {okx._fmt_sz(_pos_sz)} контр.), "
                             f"остаток — под трейлинг.")
-                if partial['full_close']:
+                if raw_tp1_sz == _pos_sz:
+                    reason = (" Выбран режим минимального объёма: позиция не делится на допустимые части."
+                              if partial['full_close'] and close_pct < 100 else "")
                     tp1_line = (f"На TP1 ({tp1_px}) закроется вся позиция "
-                        f"({okx._fmt_sz(raw_tp1_sz)} контр.): выбран режим минимального объёма, "
-                        "на допустимые части она не делится. Остатка к TP2 не будет.")
+                        f"({okx._fmt_sz(raw_tp1_sz)} контр.).{reason} Остатка к TP2 не будет.")
                 elif u.get('tp1_minimum_close'):
                     tp1_line = (f"На TP1 ({tp1_px}) закроется {_act_pct:.1f}% "
                         f"({okx._fmt_sz(raw_tp1_sz)} из {okx._fmt_sz(_pos_sz)} контр.). "
