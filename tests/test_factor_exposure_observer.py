@@ -76,9 +76,9 @@ def test_cheap_observation_logs_allow_and_stale_snapshot_logs_unknown(caplog):
 
 
 def test_account_snapshot_infers_net_sides_without_sending_them_to_coordinator(monkeypatch):
-    rows = [dict(instId='BTC-X',pos='2',posSide='net',instType='FUTURES',margin='1'),
-            dict(instId='MSTR-X',pos='-2',posSide='net',instType='FUTURES',margin='2'),
-            dict(instId='ETH-X',pos='1',posSide='n/a',margin='3')]
+    rows = [dict(instId='BTC-X',pos='2',posSide='net',instType='FUTURES',margin='1',ccy='USDC',usdPx='1'),
+            dict(instId='MSTR-X',pos='-2',posSide='net',instType='FUTURES',margin='2',ccy='USDC',usdPx='1'),
+            dict(instId='ETH-X',pos='1',posSide='n/a',margin='3',ccy='USDC',usdPx='1')]
     monkeypatch.setattr(okx_trader,'pending_entries_clear',lambda _: (True,None))
     monkeypatch.setattr(okx_trader,'_request',lambda *_: (True,rows))
     ok,snapshot = okx_trader.get_open_position_margin({})

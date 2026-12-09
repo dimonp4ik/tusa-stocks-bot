@@ -351,6 +351,28 @@ def pending_entries_clear(creds: dict, *, inst_id: str | None = None) -> tuple:
     return True, None
 
 
+def _account_currency_usd_prices(creds: dict) -> dict[str, float]:
+    ok, data = _request(creds, "GET", "/api/v5/account/balance")
+    if not ok or not isinstance(data, list) or len(data) != 1 or not isinstance(data[0], dict):
+        return {}
+    details = data[0].get("details")
+    if not isinstance(details, list):
+        return {}
+    prices = {}
+    for row in details:
+        try:
+            currency = row["ccy"]
+            equity = float(row["eq"])
+            equity_usd = float(row["eqUsd"])
+            price = equity_usd / equity
+            if (isinstance(currency, str) and currency and math.isfinite(equity)
+                    and math.isfinite(price) and price > 0):
+                prices[currency] = max(price, prices.get(currency, 0.0))
+        except (KeyError, TypeError, ValueError, ZeroDivisionError, OverflowError):
+            continue
+    return prices
+
+
 def get_open_position_margin(creds: dict) -> tuple:
     """Return exchange-wide occupied derivative margin for this account.
 
@@ -371,6 +393,7 @@ def get_open_position_margin(creds: dict) -> tuple:
         instruments = []
         margin_by_inst = {}
         side_by_inst = {}
+        account_fx = None
         short_count = unknown_side_count = 0
         for row in data:
             raw_pos = row.get('pos')
@@ -391,12 +414,31 @@ def get_open_position_margin(creds: dict) -> tuple:
             unknown_side_count += side not in {"short", "long"}
             side_by_inst[inst_id] = side if inst_id not in side_by_inst and side in {"long", "short"} else None
             estimates = []
-            for field in ('margin', 'imr'):
-                raw = row.get(field)
-                if raw not in ('', None):
-                    value = abs(float(raw))
-                    if math.isfinite(value) and value > 0:
-                        estimates.append(value)
+            # OKX isolated margin is in ccy. Cross IMR and notionalUsd
+            # already use USD. Use the same unit as totalEq for the cap.
+            raw_margin = row.get('margin')
+            if raw_margin not in ('', None):
+                margin = abs(float(raw_margin))
+                if not math.isfinite(margin):
+                    raise ValueError(f'position margin invalid for {inst_id}')
+                if margin > 0:
+                    currency = row.get('ccy')
+                    if not isinstance(currency, str) or not currency:
+                        raise ValueError(f'position margin currency unavailable for {inst_id}')
+                    price = 1.0 if currency == 'USD' else float(row.get('usdPx') or 0)
+                    if not math.isfinite(price) or price <= 0:
+                        if account_fx is None:
+                            account_fx = _account_currency_usd_prices(creds)
+                        price = account_fx.get(currency, 0.0)
+                    margin_usd = margin * price
+                    if not math.isfinite(margin_usd) or margin_usd <= 0:
+                        raise ValueError(f'position margin USD conversion unavailable for {inst_id}')
+                    estimates.append(margin_usd)
+            raw_imr = row.get('imr')
+            if raw_imr not in ('', None):
+                imr = abs(float(raw_imr))
+                if math.isfinite(imr) and imr > 0:
+                    estimates.append(imr)
             raw_notional, raw_leverage = row.get('notionalUsd'), row.get('lever')
             if raw_notional not in ('', None) and raw_leverage not in ('', None):
                 notional, leverage = abs(float(raw_notional)), abs(float(raw_leverage))

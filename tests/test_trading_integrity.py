@@ -301,7 +301,7 @@ class ExchangeTests(unittest.TestCase):
 
     def test_exchange_position_margin_uses_conservative_estimate(self):
         rows = [
-            {'instId':'BTC-X','pos':'2','margin':'9','imr':'8',
+            {'instId':'BTC-X','pos':'2','margin':'9','ccy':'USDC','usdPx':'1','imr':'8',
              'notionalUsd':'100','lever':'10'},
             {'instId':'AAPL-X','pos':'1','margin':'','imr':'4',
              'notionalUsd':'60','lever':'10'},
@@ -314,6 +314,39 @@ class ExchangeTests(unittest.TestCase):
         self.assertTrue(good)
         self.assertEqual(value['margin_usd'], 16)
         self.assertEqual(value['inst_ids'], ('AAPL-X', 'BTC-X'))
+
+    def test_isolated_btc_collateral_counts_toward_the_usd_account_cap(self):
+        rows = [dict(instId="BTC-USD-SWAP", pos="1", ccy="BTC", usdPx="88000",
+                     margin="0.001", notionalUsd="200", lever="10")]
+        with patch.object(okx, "_request", side_effect=[(True, []), (True, rows)]) as request:
+            good, snapshot = okx.get_open_position_margin({})
+        self.assertTrue(good)
+        self.assertEqual(snapshot["margin_by_inst"], {"BTC-USD-SWAP": 88.0})
+        self.assertEqual(request.call_count, 2)
+        self.assertFalse(account_margin_allows(equity=100., occupied_margin=snapshot["margin_usd"],
+            requested_margin=3., max_fraction=.9, simultaneous_writers=1))
+
+    def test_margin_conversion_without_position_price_uses_one_balance_read(self):
+        rows = [dict(instId="BTC-USDT", pos="1", ccy="BTC", margin="0.001", usdPx=""),
+                dict(instId="ETH-USDT", pos="1", ccy="ETH", margin="0.02", usdPx="")]
+        balance = [{"details": [dict(ccy="BTC", eq="0.01", eqUsd="880"),
+                                 dict(ccy="ETH", eq="0.5", eqUsd="750")]}]
+        with patch.object(okx, "_request", side_effect=[(True, []), (True, rows), (True, balance)]) as request:
+            good, snapshot = okx.get_open_position_margin({})
+        self.assertTrue(good)
+        self.assertEqual(snapshot["margin_usd"], 118.0)
+        self.assertEqual(snapshot["margin_by_inst"], {"BTC-USDT": 88.0, "ETH-USDT": 30.0})
+        self.assertEqual(request.call_count, 3)
+        request.assert_called_with({}, "GET", "/api/v5/account/balance")
+
+    def test_margin_with_unpriced_collateral_cannot_use_only_notional(self):
+        rows = [dict(instId="BTC-USD-SWAP", pos="1", ccy="BTC", usdPx="",
+                     margin="0.002", notionalUsd="200", lever="10")]
+        with patch.object(okx, "_request", side_effect=[(True, []), (True, rows),
+                          (True, [{"details": [dict(ccy="BTC", eq="0", eqUsd="0")]}])]):
+            good, issue = okx.get_open_position_margin({})
+        self.assertFalse(good)
+        self.assertIn("position margin USD conversion unavailable", issue)
 
     def test_okx_identity_uses_subaccount_uid_not_main_uid(self):
         with patch.object(okx, "_request", return_value=(True, [{
