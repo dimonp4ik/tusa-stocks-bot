@@ -182,11 +182,18 @@ def test_fresh_entry_is_submitted_with_a_short_exchange_deadline():
     assert 0 < end-time.time()*1000 <= 3_000
 
 
-@pytest.mark.parametrize('ask', [100.99, 102.01])
-def test_stale_book_is_refreshed_and_reserved_quantity_or_bracket_can_refuse_entry(ask):
-    _,create,mark,close,order=entry_harness(refresh_ask=ask)
+def test_stale_book_refresh_still_refuses_entry_outside_bracket():
+    _,create,mark,close,order=entry_harness(refresh_ask=102.01)
     create.assert_called_once();mark.assert_not_called();order.assert_not_called()
     close.assert_called_once_with(91,'ENTRY_BOOK_CHANGED')
+
+
+def test_stale_book_refresh_can_reduce_quantity_inside_reserved_margin():
+    shared, create, mark, _, order = entry_harness(refresh_ask=100.99)
+    assert create.call_args.args[4] == .383
+    assert shared.reserve.call_args.args[4] == pytest.approx(3.84)
+    assert mark.call_args.kwargs['refreshed_entry'] == pytest.approx((.380, 100.99))
+    assert order.call_args.args[3] == .380
 
 
 @pytest.mark.parametrize(('latest_equity', 'reason'), [(125., 'daily loss limit'), (123., 'drawdown limit')])

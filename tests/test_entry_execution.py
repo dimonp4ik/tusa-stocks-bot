@@ -31,6 +31,19 @@ def test_missing_or_wrong_signal_cannot_authorize_market_submission(journal):
     assert not db.at_release_unsent_entry(intent)
 
 
+def test_dispatch_atomically_persists_refreshed_price_and_reduced_quantity(journal):
+    signal, intent = journal
+    for revised in ((2.01, 102.), (0., 102.), (1.9, float('inf'))):
+        assert not db.at_mark_entry_submitting(intent, expected_signal_id=signal, refreshed_entry=revised)
+    assert db.at_mark_entry_submitting(intent, expected_signal_id=signal, refreshed_entry=(1.9, 102.))
+    assert not db.at_mark_entry_submitting(intent, expected_signal_id=signal, refreshed_entry=(1.8, 103.))
+    with db._conn() as conn:
+        row = conn.execute('SELECT sz, entry_px, margin_usd, entry_submit_started_at '
+                           'FROM autotrade_positions WHERE id=?', (intent,)).fetchone()
+    assert tuple(row)[:3] == (1.9, 102., 4.)
+    assert row['entry_submit_started_at'] > 0
+
+
 def receipt(now):
     return dict(instId='TEST-X',clOrdId='entry1',ordId='987',ordType='market',tdMode='isolated',
                 side='buy',state='filled',accFillSz='2',fillTime=str(round(now*1000)),reduceOnly='false')

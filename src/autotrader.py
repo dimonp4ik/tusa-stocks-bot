@@ -709,22 +709,24 @@ def _open_for_account_locked(
         at_close_position(intent_id, "ENTRY_SHARED_EXPIRED")
         _entry_skip(uid, sig, inst_id, "entry expired during shared reservation")
         return
+    refreshed_entry = None
     try:
         validate_book_freshness(book, time.time()*1000)
     except ValueError:
         try:
-            # The claim already covers a fixed quantity. A fresh book must
-            # support that quantity inside the signal and reserved budget.
+            # The coordinator reserves margin. A fresh quote can reduce the
+            # quantity while the original quantity and margin remain upper bounds.
+            reserved_size = sz
             book, quote = execution_quote_with_retry(
-                lambda: okx.get_order_book(inst_id, timeout=1.0), direction, sz,
-                attempts=1, clock_ms=lambda: time.time()*1000, deadline_ms=deadline_ms)
+                lambda: okx.get_order_book(inst_id, timeout=1.0), direction, None,
+                attempts=1, clock_ms=lambda: time.time()*1000, deadline_ms=deadline_ms,
+                size_for_price=lambda price: min(reserved_size, size_for_price(price)))
             book_observed_at = time.time()
             validate_entry_quote(quote)
-            if sz > size_for_price(max(quote.best, quote.worst)):
-                raise ValueError("reserved order size exceeds the refreshed margin budget")
             if time.monotonic() - account_snapshot_started > _ACCOUNT_SNAPSHOT_MAX_AGE_SEC:
                 raise ValueError("account snapshot expired during book refresh")
-            px = quote.average
+            sz, px = quote.contracts, quote.average
+            refreshed_entry = (sz, px)
         except (TypeError, ValueError, KeyError, IndexError, ArithmeticError) as exc:
             at_close_position(intent_id, "ENTRY_BOOK_CHANGED")
             log.warning("autotrade refreshed book refused %s: %s", inst_id, exc)
@@ -735,7 +737,7 @@ def _open_for_account_locked(
     if not at_mark_entry_submitting(
             intent_id, account_short_count=latest_positions.get("short_count"),
             account_unknown_side_count=latest_positions.get("unknown_side_count"),
-            expected_signal_id=sig["id"]):
+            expected_signal_id=sig["id"], refreshed_entry=refreshed_entry):
         at_release_unsent_entry(intent_id)
         _entry_skip(uid, sig, inst_id, "сигнал или бронь больше не доступны перед отправкой")
         return

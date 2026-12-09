@@ -2730,18 +2730,24 @@ def at_mark_entry_submitting(
     pos_id: int, *, account_short_count: int | None = None,
     account_unknown_side_count: int | None = None,
     expected_signal_id: int | None = None,
+    refreshed_entry: tuple[float, float] | None = None,
 ) -> bool:
     """Claim the reserved row before any request to place the order."""
+    size, price = refreshed_entry if refreshed_entry is not None else (None, None)
+    if refreshed_entry is not None and not all(math.isfinite(x) and x > 0 for x in (size, price)):
+        return False
     with _conn() as c:
         return c.execute(
             "UPDATE autotrade_positions SET entry_submit_started_at = ?, "
-            "entry_account_short_count = ?, entry_account_unknown_side_count = ? "
+            "entry_account_short_count = ?, entry_account_unknown_side_count = ?, "
+            "sz = COALESCE(?, sz), entry_px = COALESCE(?, entry_px) "
             "WHERE id = ? AND status = 'ENTRY_PENDING' AND entry_submit_started_at = 0 "
+            "AND (? IS NULL OR ? <= sz) "
             "AND (? IS NULL OR EXISTS (SELECT 1 FROM signals s "
             "WHERE s.id = autotrade_positions.signal_id AND s.id = ? "
             "AND s.status = 'OPEN' AND s.autotrade_eligible = 1))",
-            (time_mod.time(), account_short_count, account_unknown_side_count, pos_id,
-             expected_signal_id, expected_signal_id),
+            (time_mod.time(), account_short_count, account_unknown_side_count, size, price, pos_id,
+             size, size, expected_signal_id, expected_signal_id),
         ).rowcount == 1
 
 
