@@ -46,6 +46,7 @@ def risk_status_text(state, *, now, max_drawdown=None):
                      f"{current_limit*100:g}%: ${peak*(1-current_limit):.2f}."
                      if current_limit is not None and current_limit < 1 else "")
         lines.append(f"Сохранённый максимум счёта: ${peak:.2f}.{threshold}")
+        lines.append("Этот бот хранит свой максимум счёта и состояние паузы. У второго бота они могут отличаться.")
     # Legacy records contain peak/day but no timestamped equity. Do not pair
     # their peak with an unrelated last_balance and invent the trigger loss.
     if peak is not None and equity is not None and checked is not None and checked <= now + 1:

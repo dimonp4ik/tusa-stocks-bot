@@ -178,7 +178,7 @@ def _execution_state_text() -> str:
                 if _native_xperp_daily_loss_pause():
                     next_day = (int(now // 86400) + 1) * 86400
                     reset = datetime.fromtimestamp(next_day, timezone.utc).strftime("%d.%m %H:%M UTC")
-                    pauses.append(f"дневной лимит убытков до пересчёта {reset}")
+                    pauses.append(f"дневной лимит убытков стратегии до пересчёта {reset}")
                 if _native_xperp_premarket_regime_pause(now):
                     pauses.append("тонкий рынок до 00:00 по Нью-Йорку")
             except Exception as exc:

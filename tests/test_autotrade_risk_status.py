@@ -20,6 +20,7 @@ def test_old_latched_pause_does_not_invent_original_equity_or_expire():
     assert 'после 3 свежих проверок за минимум 2 минуты' in text
     assert 'исходного убытка' in text
     assert 'Сохранённый максимум счёта: $130.00' in text
+    assert 'У второго бота они могут отличаться' in text
     assert 'Последняя проверка' not in text
     assert state == original
 
