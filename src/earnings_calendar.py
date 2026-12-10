@@ -14,7 +14,7 @@ risk, but freezing the whole bot on a calendar outage is worse.
 
 Non-equity pool members (SPY/QQQ/EWY ETFs, XAU/XAG/CL/BZ commodities)
 never report earnings → never blacked out. SK hynix reports appear under
-its Nasdaq ADR ticker. Samsung Electronics remains outside this feed.
+its Nasdaq ADR ticker. Samsung Electronics uses its own IR events calendar.
 """
 
 from __future__ import annotations
@@ -25,6 +25,8 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import requests
+
+from src import samsung_earnings_calendar
 
 _log = logging.getLogger(__name__)
 _ET = ZoneInfo("America/New_York")
@@ -139,6 +141,8 @@ def earnings_calendar_status() -> str:
 def is_earnings_blackout(symbol: str) -> tuple[bool, str]:
     """(blackout?, reason). True when the ticker reports today or tomorrow (ET)."""
     base = _base_of(symbol)
+    if base == "SAMSUNG":
+        return samsung_earnings_calendar.blackout()
     if base in _NON_EQUITY_BASES:
         return False, ""
     today = datetime.now(_ET).date()

@@ -64,6 +64,7 @@ from src.stock_xperp_native_shadow import (
     new_york_calendar_day,
 )
 from src.earnings_calendar import earnings_calendar_status, is_earnings_blackout, prefetch_earnings_calendar
+from src import samsung_earnings_calendar
 from src.stock_active_peers import active_peer_evidence, active_peer_hour_moves, long_breadth_evidence
 from src.telegram_notifier import (
     send_signal, send_status, send_signal_update, send_morning_digest, send_weekly_digest,
@@ -977,7 +978,7 @@ def status():
             f"{autotrader._shared_capacity.status_text()} "
             f"Persistent intent storage: {autotrader._shared_capacity.persistent_storage_ready()}. "
             f"Signal cache: {len(_signal_cache)} entries. {risk_text}{regime_text}"
-            f"{earnings_calendar_status()}. "
+            f"{earnings_calendar_status()} · {samsung_earnings_calendar.status()}. "
             f"{_stock_filter_results().replace(chr(10), ' | ')}. "
             f"{_structure_observer_status_text()}"
             f"{_liquid_mark_status_text()}"
@@ -5191,6 +5192,10 @@ def start_bot():
                       id='telegram_webhook_setup', max_instances=1, coalesce=True)
     scheduler.add_job(prefetch_earnings_calendar, 'interval', minutes=5,
                       id='earnings_calendar_prefetch', max_instances=1, coalesce=True,
+                      misfire_grace_time=120,
+                      next_run_time=datetime.now(timezone.utc))
+    scheduler.add_job(samsung_earnings_calendar.refresh, 'interval', minutes=5,
+                      id='samsung_earnings_calendar_prefetch', max_instances=1, coalesce=True,
                       misfire_grace_time=120,
                       next_run_time=datetime.now(timezone.utc))
     if AUTOTRADE_ENABLED:
