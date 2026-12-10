@@ -45,6 +45,7 @@ def test_reset_needs_current_pause_and_fresh_positive_balance():
         get_balance.return_value = True, 120.
         status, state = autotrader.reset_user_drawdown(15, version)
         assert status == "reset" and state["peak"] == 120.
+        assert state["manual_reset_equity"] == 120. and state["pre_reset_peak"] == 130.
         assert save.call_args.args[:2] == ("risk_guard:15", raw)
         assert json.loads(save.call_args.args[2]) == state
         save.return_value = False

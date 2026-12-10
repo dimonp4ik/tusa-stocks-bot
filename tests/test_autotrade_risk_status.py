@@ -99,3 +99,15 @@ def test_latched_entry_records_current_snapshot_without_sending_order():
     assert state['paused'] is True
     assert 'drawdown limit' in skip.call_args.args[3]
     order.assert_not_called()
+
+
+
+def test_manual_reset_keeps_original_reference_visible_after_new_peak():
+    state = dict(peak=126, equity=125, checked_at=NOW, manual_reset_at=NOW-3600,
+                 manual_reset_equity=123, pre_reset_peak=130)
+    text = risk_status_text(state, now=NOW, max_drawdown=.03)
+    assert 'Сохранённый максимум счёта: $126.00' in text
+    assert 'Ручной сброс 17.11 11:00 UTC' in text
+    assert 'Баланс при сбросе $123.00, прежний максимум $130.00' in text
+    del state['manual_reset_equity']
+    assert 'Баланс при сбросе' not in risk_status_text(state, now=NOW)

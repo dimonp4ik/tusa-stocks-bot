@@ -183,6 +183,7 @@ def reset_user_drawdown(user_id: int, version: str) -> tuple[str, dict | None]:
             return "stale", None
         state = manual_reset_equity_guard(state, equity=balance, now=time.time(),
             max_daily_loss=AUTOTRADE_MAX_DAILY_LOSS, max_drawdown=AUTOTRADE_MAX_DRAWDOWN)
+        state["manual_reset_equity"] = state["equity"]
         if not compare_and_set_bot_state(key, raw, json.dumps(state)):
             return "stale", None
         log.info("User reset a drawdown pause using fresh account equity")

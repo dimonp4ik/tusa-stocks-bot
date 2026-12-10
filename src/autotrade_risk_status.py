@@ -58,4 +58,11 @@ def risk_status_text(state, *, now, max_drawdown=None):
     elif state.get('paused') or (state.get('daily_paused') and state.get('day') == day):
         lines.append("В старой записи нет снимка баланса и времени срабатывания; "
                      "сумму исходного убытка по ней подтвердить нельзя.")
+    reset_at = _positive(state.get('manual_reset_at'))
+    reset_equity = _positive(state.get('manual_reset_equity'))
+    old_peak = _positive(state.get('pre_reset_peak'))
+    if reset_at is not None and reset_at <= now and reset_equity is not None and old_peak is not None:
+        moment = datetime.fromtimestamp(reset_at, timezone.utc).strftime('%d.%m %H:%M UTC')
+        lines.append(f'Ручной сброс {moment}. Баланс при сбросе ${reset_equity:.2f}, '
+                     f'прежний максимум ${old_peak:.2f}.')
     return '\n'.join(lines)
