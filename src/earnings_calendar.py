@@ -13,8 +13,8 @@ is down we trade normally and log a warning — a missing blackout is a
 risk, but freezing the whole bot on a calendar outage is worse.
 
 Non-equity pool members (SPY/QQQ/EWY ETFs, XAU/XAG/CL/BZ commodities)
-never report earnings → never blacked out. Foreign listings the Nasdaq
-calendar misses (SAMSUNG/SKHYNIX) are a known gap.
+never report earnings → never blacked out. SK hynix reports appear under
+its Nasdaq ADR ticker. Samsung Electronics remains outside this feed.
 """
 
 from __future__ import annotations
@@ -47,6 +47,9 @@ _NON_EQUITY_BASES = {
     "DRAM",   # Roundhill Memory ETF
     "XAU", "XAG", "CL", "BZ",   # gold, silver, WTI, Brent
 }
+
+# OKX uses the issuer name; Nasdaq lists reports under the ADR.
+_NASDAQ_ALIASES = {"SKHYNIX": "SKHY"}
 
 _CACHE_TTL = 6 * 3600
 _FAILURE_TTL = 5 * 60
@@ -140,6 +143,7 @@ def is_earnings_blackout(symbol: str) -> tuple[bool, str]:
         return False, ""
     today = datetime.now(_ET).date()
     for label, d in (("сегодня", today), ("завтра", today + timedelta(days=1))):
-        if base in _reporters_on(d.isoformat()):
+        reporters = _reporters_on(d.isoformat())
+        if base in reporters or _NASDAQ_ALIASES.get(base) in reporters:
             return True, f"отчёт {label} ({d.strftime('%d.%m')})"
     return False, ""

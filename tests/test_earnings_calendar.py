@@ -111,3 +111,16 @@ def test_soxs_is_an_etf_and_does_not_query_the_company_calendar():
     with patch.object(earnings, "_reporters_on") as reporters:
         assert earnings.is_earnings_blackout("SOXSUSDT") == (False, "")
     reporters.assert_not_called()
+
+
+
+@pytest.mark.parametrize(("day", "label"), [(27, "завтра"), (28, "сегодня")])
+def test_skhynix_blackout_uses_nasdaq_adr_without_matching_other_symbols(day, label):
+    def reporters(date):
+        return {"SKHY"} if date == "2026-10-28" else set()
+
+    with (patch.object(earnings, "datetime", wraps=datetime) as clock,
+          patch.object(earnings, "_reporters_on", side_effect=reporters)):
+        clock.now.return_value = datetime(2026, 10, day, 19, 0, tzinfo=earnings._ET)
+        assert earnings.is_earnings_blackout("SKHYNIXUSDT") == (True, f"отчёт {label} (28.10)")
+        assert earnings.is_earnings_blackout("SAMSUNGUSDT") == (False, "")
