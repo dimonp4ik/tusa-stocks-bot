@@ -93,3 +93,36 @@ def test_capacity_summary_counts_only_the_exact_retained_legacy_shape(api):
             assert 'PRIVATE' not in response.get_data(as_text=True)
             assert 'NEVER_EXPORT' not in response.get_data(as_text=True)
     assert db.at_shared_positions()[0]['status']=='OPEN'
+
+
+def test_capacity_summary_buckets_exchange_exit_to_confirmed_release(api, monkeypatch):
+    app, _ = api
+    monkeypatch.setattr('src.trade_audit_api.time.time', lambda: 1_000_000)
+    closed = 999_200
+    receipt = '{"last_exit_ms":999180000,"private":"NEVER_EXPORT_RECEIPT"}'
+    samples = [
+        (closed, 999_240, receipt),
+        (closed, 999_380, receipt),
+        (closed, 0, receipt),
+        (closed, 999_170, receipt),
+        (closed, 999_240, '{bad'),
+        (closed - 8 * 86400, 0, None),
+    ]
+    for i, (closed_at, released, data) in enumerate(samples, 10):
+        position = db.at_log_position(i, 7, 'TEST-X', 'LONG', 1., 100., 3., 'PRIVATE', 99.)
+        with db._conn() as conn:
+            conn.execute("""UPDATE autotrade_positions
+                SET status='CLOSED', opened_at=?, closed_at=?, shared_released_at=?,
+                    exit_receipt_json=?, shared_claim_id='PRIVATE_CLAIM' WHERE id=?""",
+                (closed_at - 200, closed_at, released, data, position))
+    with app.test_client() as client:
+        response = client.post('/internal/trade-audit/v1/capacity-summary', json={},
+            headers={'Authorization': 'Bearer ' + TOKEN})
+    assert response.status_code == 200
+    assert response.get_json()['summary']['release_timing'] == {
+        'window_days': 7, 'released': 2, 'confirmed_exit_pending_release': 1,
+        'missing_exit_receipt': 1, 'inconsistent_timestamps': 1,
+        'released_by_seconds': {'30': 0, '60': 1, '120': 1, '300': 2, '900': 2},
+    }
+    assert 'PRIVATE' not in response.get_data(as_text=True)
+    assert 'NEVER_EXPORT' not in response.get_data(as_text=True)

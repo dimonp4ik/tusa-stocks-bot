@@ -15,6 +15,38 @@ SETUP_FIELDS=frozenset('id ts symbol direction entry_price tp1 tp2 sl sent sourc
     'book_imbalance book_sample_kind book_observed_ts decision_context_json'.split())
 
 
+def _release_timing(conn, now):
+    rows = conn.execute("""SELECT shared_released_at, opened_at, closed_at,
+        CASE WHEN json_valid(exit_receipt_json)
+             THEN json_extract(exit_receipt_json, '$.last_exit_ms')
+        END AS exchange_exit_ms
+        FROM autotrade_positions
+        WHERE status='CLOSED' AND shared_claim_id IS NOT NULL AND shared_claim_id!=''
+          AND closed_at BETWEEN ? AND ?""", (now - 7 * 86400, now)).fetchall()
+    delays = []
+    pending = 0
+    missing = 0
+    inconsistent = 0
+    for row in rows:
+        exit_ms = row['exchange_exit_ms']
+        if not isinstance(exit_ms, (int, float)):
+            missing += 1
+            continue
+        release = row['shared_released_at'] or 0
+        if (not row['opened_at'] * 1000 <= exit_ms <= min(now, row['closed_at'] + 2) * 1000
+                or release and not exit_ms <= release * 1000 <= now * 1000):
+            inconsistent += 1
+            continue
+        if release:
+            delays.append(release - exit_ms / 1000)
+        else:
+            pending += 1
+    return dict(window_days=7, released=len(delays), confirmed_exit_pending_release=pending,
+                missing_exit_receipt=missing, inconsistent_timestamps=inconsistent,
+                released_by_seconds={str(limit):sum(delay <= limit for delay in delays)
+                                     for limit in (30, 60, 120, 300, 900)})
+
+
 def register_trade_audit_api(app,token):
     if not token:
         return
@@ -62,6 +94,7 @@ def register_trade_audit_api(app,token):
                     ORDER BY p.id""").fetchall()
                 active=c.execute("""SELECT COUNT(*) FROM autotrade_users WHERE allowed=1
                     AND active=1 AND api_key_enc IS NOT NULL""").fetchone()[0]
+                release_timing = _release_timing(c, time.time())
             eligible=[r for r in rows if not (r['status']=='ENTRY_PENDING' and r['entry_submit_started_at']==0)]
             unknown=[r for r in eligible if not r['account_bound']]
             first=unknown[0] if unknown else None
@@ -76,6 +109,7 @@ def register_trade_audit_api(app,token):
                 inactive_unbound_legacy_rows=sum(bool(r['inactive_unbound_legacy']) for r in rows),
                 first_unknown_owner_connected=bool(first['owner_connected']) if first else None,
                 first_unknown_age_over_seven_days=(time.time()-float(first['opened_at'])>7*86400) if first else None,
+                release_timing=release_timing,
                 statuses={state:sum(r['status']==state for r in rows) for state in ('OPEN','ENTRY_PENDING','CLOSED')}))
         except Exception:
             return jsonify(ok=False,error='audit_unavailable'),503
