@@ -4396,9 +4396,17 @@ def _publish_stock_venue_candidates(
             symbol = analysis['symbol'].removesuffix('USDT')
             inst_id = instruments.get(symbol)
             snapshot = None
+            observed_at = None
+            quote_receipts = []
             if inst_id:
+                def fetch_publication_book():
+                    try:
+                        return _okx_trade.get_order_book(inst_id, timeout=1.0)
+                    finally:
+                        quote_receipts.append(str(round(time.time() * 1000)))
+
                 wide, snapshot, observed_at = publication_book(
-                    lambda: _okx_trade.get_order_book(inst_id, timeout=1.0),
+                    fetch_publication_book,
                     clock=time.time,
                 )
                 if snapshot is not None:
@@ -4406,6 +4414,12 @@ def _publish_stock_venue_candidates(
             else:
                 wide = False
             late = time.time() - float(entry_bar) >= NATIVE_XPERP_MAX_SIGNAL_AGE_SECONDS
+            if native:
+                log.info("Stock publication book setup=%s symbol=%s bar=%s direction=%s "
+                         "receipts_ms=%s checked_ms=%s spread_bps=%s wide=%s late=%s",
+                         setup_id, analysis['symbol'], entry_bar, direction, ','.join(quote_receipts) or 'none',
+                         round(observed_at * 1000) if observed_at is not None else 'none',
+                         round(snapshot.spread_bps, 4) if snapshot is not None else 'unknown', wide, late)
             if wide or late:
                 reason = 'stale_at_publish' if late else 'spread_at_publish'
                 reject(setup_id, reason)

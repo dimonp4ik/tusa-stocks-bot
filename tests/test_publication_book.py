@@ -41,7 +41,7 @@ def test_execution_rechecks_are_staggered_and_cannot_run_past_the_deadline():
 
 
 @pytest.mark.parametrize("paper", [False, True])
-def test_wide_candidate_does_not_take_the_remaining_signal_slot(paper):
+def test_wide_candidate_does_not_take_the_remaining_signal_slot(paper, caplog):
     stock = hasattr(main, '_publish_stock_venue_candidates')
     publish = main._publish_stock_venue_candidates if stock else main._publish_venue_candidates
     source = 'stock_xperp_native_shadow' if stock else 'venue_shadow_profit_first_2r'
@@ -49,7 +49,7 @@ def test_wide_candidate_does_not_take_the_remaining_signal_slot(paper):
                         _shadow_only=paper, strategy_entry_bar_ts=980.), i)
                   for i, s in enumerate(('BILL', 'LINK'), 1)]
     books = [book(80, 999_100), book(79, 999_200), book(2, 999_300)]
-    with patch.object(main.time, 'time', return_value=1000.), \
+    with caplog.at_level('INFO'), patch.object(main.time, 'time', return_value=1000.), \
             patch('src.publication_book.time.sleep'), \
             patch.object(main, 'get_recent_signals', return_value=[]), \
             patch.object(main, 'send_signal', return_value=True) as send, \
@@ -70,6 +70,13 @@ def test_wide_candidate_does_not_take_the_remaining_signal_slot(paper):
     assert send.call_args.args[0]['symbol'] == 'LINKUSDT'
     assert candidates[0][0]['_publication_book'][0].spread_bps > 5
     assert candidates[1][0]['_publication_book'][0].spread_bps < 5
+    if stock:
+        messages = [r.getMessage() for r in caplog.records if r.message.startswith("Stock publication book")]
+        assert len(messages) == 2
+        assert ("setup=1 symbol=BILLUSDT bar=980.0 direction=LONG receipts_ms=1000000,1000000 "
+                "checked_ms=1000000 spread_bps=79.0 wide=True late=False") in messages[0]
+        assert ("setup=2 symbol=LINKUSDT bar=980.0 direction=LONG receipts_ms=1000000 "
+                "checked_ms=1000000 spread_bps=2.0 wide=False late=False") in messages[1]
     if paper:
         open_positions.assert_not_called()
 
