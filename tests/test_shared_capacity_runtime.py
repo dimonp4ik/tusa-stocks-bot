@@ -278,6 +278,25 @@ def test_completed_release_does_not_invalidate_concurrent_sync(runtime, monkeypa
     assert runtime.ready and runtime.error is None
 
 
+def test_duplicate_release_keeps_first_confirmed_timestamp(runtime, monkeypatch, caplog):
+    pos_id = intent()
+    claim_id = begin(runtime, pos_id)
+    db.at_close_position(pos_id, 'ENTRY_UNSENT')
+    first = runtime.clock()
+    monkeypatch.setattr(db.time_mod, 'time', lambda: first)
+    with caplog.at_level('INFO', logger=db.__name__):
+        assert db.at_mark_shared_released(pos_id, claim_id, runtime.epoch)
+        monkeypatch.setattr(db.time_mod, 'time', lambda: first + 60)
+        assert not db.at_mark_shared_released(pos_id, claim_id, runtime.epoch)
+    with db._conn() as conn:
+        release_time = conn.execute('SELECT shared_released_at FROM autotrade_positions WHERE id=?',
+                                    (pos_id,)).fetchone()[0]
+    assert release_time == first
+    records = [r for r in caplog.records if r.message.startswith('Shared claim release committed')]
+    assert [r.message for r in records] == [
+        f'Shared claim release committed position={pos_id} released_ms={round(first * 1000)}']
+
+
 def test_malformed_successful_reservation_cannot_authorize_order_submission(runtime):
     pos_id=intent();real=runtime.transport.call
     runtime.transport.call=lambda action,payload:dict(allowed=True) if action=='reserve' else real(action,payload)
