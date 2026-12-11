@@ -73,7 +73,11 @@ def test_close_recovery_keeps_instrument_reserved_until_old_tp1_is_cleared(
           patch.object(at, '_creds_of', return_value=creds),
           patch.object(at.okx, 'get_position_size', side_effect=snapshots),
           patch.object(at.okx, 'close_position_market', return_value=(True, None)),
-          patch.object(at.okx, 'get_order_by_client_id', return_value=(True, {'state': 'filled'})),
+          patch.object(at.okx, 'get_order_by_client_id', return_value=(True, {
+              'state': 'filled', 'instId': 'TEST-X', 'clOrdId': 'entry',
+              'ordId': 'okx-order', 'ordType': 'market', 'tdMode': 'isolated',
+              'side': 'buy', 'reduceOnly': 'false',
+          })),
           patch.object(at.okx, 'get_xperp_spec', return_value=None),
           patch('src.exit_summary.protective_exit_summary', return_value=None),
           patch.object(at.okx, 'cancel_protection',

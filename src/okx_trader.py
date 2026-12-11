@@ -272,25 +272,31 @@ def ensure_leverage(creds: dict, inst_id: str, lever: int = 10) -> tuple:
     return ok, data
 
 
+def _instrument_position_rows(data, inst_id: str) -> list:
+    """Parse the instrument-scoped snapshot before drawing any conclusions."""
+    if not isinstance(data, list):
+        raise ValueError('positions response must be a list')
+    positions = []
+    for row in data:
+        if not isinstance(row, dict) or row.get('instId') != inst_id:
+            raise ValueError('position instrument mismatch')
+        raw_size = row.get('pos')
+        if isinstance(raw_size, bool) or raw_size in ('', None):
+            raise ValueError('position size missing or invalid')
+        signed_size = float(raw_size)
+        if not math.isfinite(signed_size):
+            raise ValueError('position size non-finite')
+        positions.append((row, signed_size))
+    return positions
+
+
 def get_position_size(creds: dict, inst_id: str) -> tuple:
     ok, data = _request(creds, "GET", "/api/v5/account/positions", params={"instId": inst_id})
     if not ok:
         return False, data
     try:
-        if not isinstance(data, list):
-            raise ValueError('positions response must be a list')
-        size = 0.0
-        for row in data:
-            if not isinstance(row, dict) or row.get('instId') != inst_id:
-                raise ValueError('position instrument mismatch')
-            if 'pos' not in row or row['pos'] in ('', None):
-                raise ValueError('position size missing')
-            value = abs(float(row['pos']))
-            if not math.isfinite(value):
-                raise ValueError('position size non-finite')
-            size += value
-        return True, size
-    except (TypeError, ValueError, KeyError, AttributeError) as exc:
+        return True, math.fsum(abs(size) for _, size in _instrument_position_rows(data, inst_id))
+    except (TypeError, ValueError, OverflowError) as exc:
         return False, f'position parse failed: {exc}'
 
 
@@ -467,21 +473,20 @@ def get_open_position_margin(creds: dict) -> tuple:
 
 
 def get_position_avg_px(creds: dict, inst_id: str) -> float | None:
-    """Average fill price of the open position, or None if flat/unavailable.
-
-    The signal's entry_price is measured on the global feed at scan time; the
-    market order actually fills on the X-Perp seconds later, at a price that
-    differs by the basis plus slippage. Stops derived from the signal price are
-    therefore off by that gap, always in the same direction.
-    """
-    ok, data = _request(creds, "GET", "/api/v5/account/positions",
-                        params={"instId": inst_id})
-    if not ok or not data:
+    """Average entry price of one open position, or None if unverified."""
+    ok, data = _request(creds, "GET", "/api/v5/account/positions", params={"instId": inst_id})
+    if not ok:
         return None
     try:
-        px = float(data[0].get("avgPx") or 0)
-        return px if px > 0 else None
-    except (TypeError, ValueError, IndexError):
+        active = [row for row, size in _instrument_position_rows(data, inst_id) if size != 0]
+        if len(active) != 1:
+            return None
+        raw_price = active[0].get('avgPx')
+        if raw_price is None or isinstance(raw_price, bool):
+            return None
+        price = float(raw_price)
+        return price if math.isfinite(price) and price > 0 else None
+    except (TypeError, ValueError, OverflowError):
         return None
 
 
