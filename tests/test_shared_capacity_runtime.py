@@ -207,13 +207,30 @@ def test_closed_submitted_claim_is_seeded_after_coordinator_database_replacement
     assert db.at_shared_positions()[0]['shared_epoch']==runtime.epoch
 
 
-def test_lost_release_response_is_recovered_by_closed_sync_without_resurrection(runtime):
+def test_closed_unsent_claims_are_released_during_entry_preparation(runtime):
+    for instrument in ("TEST0-X", "TEST1-X", "TEST2-X"):
+        pos = db.at_create_entry_intent(1, 7, instrument, "LONG", 1., 100., 3., 99.,
+                                       instrument, account_key=account())
+        claim = runtime.reserve(pos, account(), instrument, instrument, 3.,
+                                positions(), 100., runtime.clock())
+        runtime.begin(claim, positions(), 100., runtime.clock())
+        assert db.at_release_unsent_entry(pos)
+    assert runtime.transport.store.status()['active_claims'] == 3
+    runtime.test_clock[0] += 21
+    with patch.object(runtime, '_release_closed') as verify:
+        assert runtime.prepare(lambda _: None)
+    verify.assert_not_called()
+    assert runtime.transport.store.status()['active_claims'] == 0
+    assert db.at_shared_positions() == []
+
+
+def test_lost_sync_release_response_is_recovered_without_resurrection(runtime):
     pos_id=intent();begin(runtime,pos_id)
     db.at_close_position(pos_id,'ENTRY_UNSENT')
     real=runtime.transport.call
     def lost(action,payload):
         result=real(action,payload)
-        if action=='release':raise CapacityUnavailable('response lost')
+        if action=='sync':raise CapacityUnavailable('response lost')
         return result
     runtime.transport.call=lost
     runtime.maintenance(lambda _:None)
@@ -227,7 +244,9 @@ def test_lost_release_response_is_recovered_by_closed_sync_without_resurrection(
 def test_completed_release_does_not_invalidate_concurrent_sync(runtime, monkeypatch):
     pos_id = intent()
     begin(runtime, pos_id)
-    db.at_close_position(pos_id, 'ENTRY_UNSENT')
+    assert db.at_mark_entry_submitting(pos_id)
+    db.at_close_position(pos_id, 'EXCHANGE_CLOSED')
+    runtime.test_clock[0] += 91
     row = db.at_shared_positions()[0]
     sync_read = Event()
     release_ready_to_bind = Event()
@@ -262,8 +281,13 @@ def test_completed_release_does_not_invalidate_concurrent_sync(runtime, monkeypa
     def release():
         nonlocal release_thread
         release_thread = current_thread()
-        runtime._release_closed(row, lambda _: None)
+        runtime._release_closed(row, lambda _: {'test': True})
 
+    monkeypatch.setattr(db, 'at_get', lambda _: {'active': 1})
+    monkeypatch.setattr(okx, 'get_account_configuration', lambda _: (True, {'account_uid': '123'}))
+    monkeypatch.setattr(okx, 'get_position_size', lambda *_: (True, 0))
+    monkeypatch.setattr(okx, 'get_entry_order_for_release', lambda *_, **__: (True, {'state': 'filled'}))
+    monkeypatch.setattr(okx, 'pending_entries_clear', lambda *_, **__: (True, None))
     monkeypatch.setattr(runtime, 'lock', ObservedLock())
     monkeypatch.setattr(runtime.transport, 'call', call)
     monkeypatch.setattr(db, 'at_mark_shared_released', mark)

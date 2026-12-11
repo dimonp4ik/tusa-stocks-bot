@@ -185,6 +185,15 @@ class CapacityStore:
                             raise CapacityError('synchronization conflicts with durable intent')
                         identities[item['intent']]=found['id'];released.append(item['intent'])
                         continue
+                    # The client closes an unsent intent before reporting it here.
+                    # An OPEN claim still needs exchange proof even if the local
+                    # record disagrees about submission.
+                    if state == 'CLOSED' and submitted is False and found['state'] != 'OPEN':
+                        c.execute("UPDATE capacity_claims SET state='RELEASED',updated=?,"
+                                  "release_reason='never_submitted' WHERE id=?", (now, found['id']))
+                        identities[item['intent']] = found['id']
+                        released.append(item['intent'])
+                        continue
                     next_state=(found['state'] if state=='CLOSED' else
                         ('OPEN' if state=='OPEN' or found['state']=='OPEN' else 'SUBMITTING'))
                     c.execute('UPDATE capacity_claims SET state=?,margin=?,updated=? WHERE id=?',

@@ -167,6 +167,20 @@ def test_closed_unsent_intent_can_release_after_begin_response_was_lost(store):
         local_status='CLOSED',submit_started_at=0),identity=a['binding'])['released']
 
 
+def test_closed_sync_preserves_claims_with_submission_or_open_evidence(store):
+    a = reserve(store, 'crypto', 'sent')
+    assert store.begin('crypto', store.status()['epoch'], a['claim_id'], view(store),
+                       identity=a['binding'])['allowed']
+    store.sync('crypto', 'crypto-instance', [dict(claim('open'), state='OPEN')])
+    answers = store.sync('crypto', 'crypto-instance', [
+        dict(claim('sent'), state='CLOSED', was_submitted=True),
+        dict(claim('open'), state='CLOSED', was_submitted=False),
+    ])
+    assert answers['released'] == []
+    assert store.status()['active_claims'] == 2
+    assert reserve(store, 'stocks', 'same', instrument='open')['reason'] == 'instrument_occupied'
+
+
 def test_valid_claim_id_cannot_submit_or_release_a_different_account(store):
     a=reserve(store,'crypto','a');epoch=store.status()['epoch']
     wrong=a['binding']|{'account':'0'*64}
