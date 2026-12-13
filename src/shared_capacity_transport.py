@@ -1,5 +1,6 @@
 """Authenticated coordinator transport; never forwards OKX credentials."""
 import hmac
+import logging
 import os
 from pathlib import Path
 import re
@@ -11,6 +12,8 @@ from src.shared_capacity_store import CapacityStore,CapacityError,owner_id
 
 PREFIX='/internal/capacity/v1'
 MAX_BODY=512*1024
+_RETRYABLE_SYNC_STATUSES={502,503,504}
+log=logging.getLogger(__name__)
 
 
 class CapacityUnavailable(RuntimeError):
@@ -74,22 +77,32 @@ class RemoteCapacityTransport:
     def call(self,action,payload):
         if action not in {'status','sync','reserve','begin','release'}:
             raise CapacityError('unknown operation')
-        try:
-            response=self.session.post(self.url+PREFIX+'/'+action,
-                headers={'Authorization':'Bearer '+self._token},json=payload,
-                timeout=(2,3),allow_redirects=False)
-            if response.status_code!=200:
-                raise CapacityUnavailable('shared coordinator unavailable or refused request')
-            body=response.json()
-            if not isinstance(body,dict) or body.get('ok') is not True or not isinstance(body.get('result'),dict):
-                raise CapacityUnavailable('invalid shared coordinator response')
-            return body['result']
-        except CapacityUnavailable:
-            raise
-        except Exception as exc:
-            # Exception strings can contain URLs; do not forward response text
-            # or credential-bearing request objects to Telegram or logs.
-            raise CapacityUnavailable('shared coordinator unavailable') from exc
+        # Sync reconciles durable intents by identity and can be repeated after
+        # an ambiguous response. Order admission operations stay single-shot.
+        attempts = 2 if action == 'sync' else 1
+        for attempt in range(attempts):
+            try:
+                response=self.session.post(self.url+PREFIX+'/'+action,
+                    headers={'Authorization':'Bearer '+self._token},json=payload,
+                    timeout=(2,3),allow_redirects=False)
+                if response.status_code in _RETRYABLE_SYNC_STATUSES and attempt + 1 < attempts:
+                    continue
+                if response.status_code != 200:
+                    raise CapacityUnavailable('shared coordinator unavailable or refused request')
+                body=response.json()
+                if not isinstance(body,dict) or body.get('ok') is not True or not isinstance(body.get('result'),dict):
+                    raise CapacityUnavailable('invalid shared coordinator response')
+                if attempt:
+                    log.info('shared capacity synchronization recovered on retry')
+                return body['result']
+            except (requests.Timeout, requests.ConnectionError) as exc:
+                if attempt + 1 == attempts:
+                    raise CapacityUnavailable('shared coordinator unavailable') from exc
+            except CapacityUnavailable:
+                raise
+            except Exception as exc:
+                # The underlying exception can include a private endpoint or request.
+                raise CapacityUnavailable('shared coordinator unavailable') from exc
 
 
 def register_capacity_api(app,transport):

@@ -93,3 +93,37 @@ def test_shared_mode_cannot_silently_activate_without_persistent_local_database(
     env['SHARED_CAPACITY_MODE']='remote'
     with pytest.raises(CapacityError,match='role'):
         from_environment('crypto',env)
+
+@pytest.mark.parametrize('first_response',[502, requests.ReadTimeout('simulated dropped response')])
+def test_sync_retry_recovers_after_committed_response_is_lost(app,store,first_response):
+    payload=dict(owner='stocks',instance='stocks-instance',positions=[dict(claim('retained'),state='OPEN')])
+    replies=[]
+    class Session:
+        def post(self,url,**kwargs):
+            with app.test_client() as client:
+                response=client.post(PREFIX+'/sync',headers=kwargs['headers'],json=kwargs['json'])
+            replies.append(response.get_json()['result'])
+            if len(replies)==1:
+                if isinstance(first_response,Exception):
+                    raise first_response
+                return SimpleNamespace(status_code=first_response)
+            return SimpleNamespace(status_code=response.status_code,json=response.get_json)
+    remote=RemoteCapacityTransport('https://coordinator.test',TOKEN,session=Session())
+    result=remote.call('sync',payload)
+    assert len(replies)==2
+    assert result==replies[0]
+    assert store.status()['active_claims']==1
+
+
+@pytest.mark.parametrize('action,status,calls',[
+    ('sync',401,1),('sync',502,2),('reserve',502,1),('begin',502,1),('release',502,1),
+])
+def test_remote_retry_is_only_for_transient_sync_failure(action,status,calls):
+    observed=[]
+    def post(url,**kwargs):
+        observed.append(url)
+        return SimpleNamespace(status_code=status)
+    remote=RemoteCapacityTransport('https://coordinator.test',TOKEN,session=SimpleNamespace(post=post))
+    with pytest.raises(CapacityUnavailable):
+        remote.call(action,{})
+    assert len(observed)==calls
