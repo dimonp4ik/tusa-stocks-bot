@@ -12,7 +12,7 @@ from src.shared_capacity_store import CapacityStore,CapacityError,owner_id
 
 PREFIX='/internal/capacity/v1'
 MAX_BODY=512*1024
-_RETRYABLE_SYNC_STATUSES={502,503,504}
+_RETRYABLE_STATUSES={502,503,504}
 log=logging.getLogger(__name__)
 
 
@@ -77,15 +77,15 @@ class RemoteCapacityTransport:
     def call(self,action,payload):
         if action not in {'status','sync','reserve','begin','release'}:
             raise CapacityError('unknown operation')
-        # Sync reconciles durable intents by identity and can be repeated after
-        # an ambiguous response. Order admission operations stay single-shot.
-        attempts = 2 if action == 'sync' else 1
+        # Sync and reserve reconcile durable intents by identity. If the
+        # first reserve committed, the same payload retrieves that claim.
+        attempts = 2 if action in {'sync', 'reserve'} else 1
         for attempt in range(attempts):
             try:
                 response=self.session.post(self.url+PREFIX+'/'+action,
                     headers={'Authorization':'Bearer '+self._token},json=payload,
                     timeout=(2,3),allow_redirects=False)
-                if response.status_code in _RETRYABLE_SYNC_STATUSES and attempt + 1 < attempts:
+                if response.status_code in _RETRYABLE_STATUSES and attempt + 1 < attempts:
                     continue
                 if response.status_code != 200:
                     raise CapacityUnavailable('shared coordinator unavailable or refused request')
@@ -93,7 +93,8 @@ class RemoteCapacityTransport:
                 if not isinstance(body,dict) or body.get('ok') is not True or not isinstance(body.get('result'),dict):
                     raise CapacityUnavailable('invalid shared coordinator response')
                 if attempt:
-                    log.info('shared capacity synchronization recovered on retry')
+                    log.info('shared capacity %s recovered on retry',
+                             'synchronization' if action == 'sync' else 'reservation')
                 return body['result']
             except (requests.Timeout, requests.ConnectionError) as exc:
                 if attempt + 1 == attempts:

@@ -116,9 +116,9 @@ def test_sync_retry_recovers_after_committed_response_is_lost(app,store,first_re
 
 
 @pytest.mark.parametrize('action,status,calls',[
-    ('sync',401,1),('sync',502,2),('reserve',502,1),('begin',502,1),('release',502,1),
+    ('sync',401,1),('sync',502,2),('reserve',400,1),('reserve',502,2),('begin',502,1),('release',502,1),
 ])
-def test_remote_retry_is_only_for_transient_sync_failure(action,status,calls):
+def test_remote_retries_only_transient_sync_and_reserve_failures(action,status,calls):
     observed=[]
     def post(url,**kwargs):
         observed.append(url)
@@ -127,3 +127,28 @@ def test_remote_retry_is_only_for_transient_sync_failure(action,status,calls):
     with pytest.raises(CapacityUnavailable):
         remote.call(action,{})
     assert len(observed)==calls
+
+
+@pytest.mark.parametrize('first_response',[504,requests.ReadTimeout('reserve response lost')])
+def test_reserve_retry_recovers_the_committed_claim_without_creating_another(app,store,first_response):
+    payload=dict(owner='stocks',epoch=store.status()['epoch'],claim=claim('first'),snapshot=view(store))
+    observed=[]
+
+    def post(url,**kwargs):
+        assert kwargs['json']==payload
+        with app.test_client() as client:
+            response=client.post(PREFIX+'/reserve',headers=kwargs['headers'],json=kwargs['json'])
+        observed.append(response.get_json()['result'])
+        if len(observed)==1:
+            if isinstance(first_response,Exception):
+                raise first_response
+            return SimpleNamespace(status_code=first_response)
+        return SimpleNamespace(status_code=response.status_code,json=response.get_json)
+
+    remote=RemoteCapacityTransport('https://coordinator.test',TOKEN,session=SimpleNamespace(post=post))
+    recovered=remote.call('reserve',payload)
+    assert len(observed)==2
+    assert recovered['allowed'] and recovered['state']=='RESERVED'
+    assert recovered['claim_id']==observed[0]['claim_id']
+    assert recovered['binding']==observed[0]['binding']
+    assert store.status()['active_claims']==1
