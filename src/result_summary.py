@@ -49,6 +49,12 @@ def _period(stats: dict, label: str, tz) -> str:
         lines.append("Результат появится после закрытия первой сделки.")
         return "\n".join(lines)
 
+    if "net_model" in stats:
+        stats = {**stats, **stats["net_model"]}
+        closed = stats["account_model_n"]
+        if not closed:
+            lines.append("Нет закрытий с измеренным результатом, временем и уровнями.")
+            return "\n".join(lines)
     wins = int(stats.get("wins") or 0)
     losses = int(stats.get("losses") or 0)
     flat = int(stats.get("flat") or 0)
@@ -57,7 +63,7 @@ def _period(stats: dict, label: str, tz) -> str:
     )
     lines.append(
         f"Доля прибыльных: *{float(stats.get('win_rate') or 0):.1f}%* "
-        f"из {closed} закрытых"
+        f"из {closed} закрытых с оценкой"
     )
     lines.append(
         f"TP1 достигнут: {int(stats.get('tp1_hit') or 0)}/{total} "
@@ -72,13 +78,13 @@ def _period(stats: dict, label: str, tz) -> str:
         ret = float(stats.get("account_return_pct") or 0)
         dd = float(stats.get("account_max_drawdown_pct") or 0)
         lines.append(
-            f"Модель депозита: *{_signed(ret)}%*  ·  макс. просадка {dd:.2f}%"
+            f"Модель депозита: *{_signed(ret)}%*  ·  макс. просадка {dd:.2f}% по закрытиям"
         )
     if missing:
-        lines.append(f"⚠️ Без модели депозита: {missing} сделок без полной геометрии.")
+        lines.append(f"⚠️ Вне расчёта: {missing} (нет результата, времени или уровней).")
     loss_streak = int(stats.get("max_loss_streak") or 0)
     if loss_streak >= 2:
-        lines.append(f"Максимум стопов подряд: {loss_streak}")
+        lines.append(f"Максимум убытков подряд: {loss_streak}")
     return "\n".join(lines)
 
 
@@ -91,7 +97,7 @@ def format_results_message(today: dict, week: dict, month: dict, tz,
         f"🧮 Модель депозита ({basis}): {float(margin_pct):g}% маржи на сделку, "
         f"плечо ×{float(leverage):g}.\n"
         "Открытые сделки не входят в результат и долю прибыльных. "
-        "Проценты считаются последовательным реинвестированием закрытых сигналов."
+        "Учтены расчётные комиссии и проскальзывание. Размер входа — от баланса по уже закрытым сделкам."
     )
     return "\n\n".join([
         header,

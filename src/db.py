@@ -1181,6 +1181,50 @@ def _row_net_r(row):
         return None
 
 
+def _net_model(rows, margin, leverage, cost, now):
+    """Size on settled equity at entry. Equal-time entries precede closes."""
+    events = []
+    for row in rows:
+        try:
+            entry, stop, realized = map(float, (row['entry_price'], row['sl'], row['realized_r']))
+            opened, closed = float(row['opened_at']), float(row['closed_at'])
+            if not (0 < opened <= closed <= now and entry > 0 and stop > 0 and cost >= 0):
+                continue
+            risk = abs(entry - stop) / entry
+            if not math.isfinite(risk) or risk <= 0:
+                continue
+            net = realized - cost / risk
+            change = margin / 100 * leverage * risk * net
+            if not math.isfinite(net) or not math.isfinite(change):
+                continue
+        except (TypeError, ValueError, OverflowError):
+            continue
+        key = row['signal_key']
+        events.extend([(opened, 0, key, change, net), (closed, 1, key, change, net)])
+    equity = peak = 1.0
+    drawdown = 0.0
+    amounts, outcomes = {}, []
+    streak = maximum = 0
+    for _, closing, key, change, net in sorted(events):
+        if not closing:
+            amounts[key] = equity * change
+            continue
+        equity = max(0.0, equity + amounts.pop(key))
+        peak = max(peak, equity)
+        drawdown = max(drawdown, 1 - equity / peak)
+        outcomes.append(net)
+        streak = streak + 1 if net < 0 else 0
+        maximum = max(maximum, streak)
+    count = len(outcomes)
+    wins = sum(value > 0 for value in outcomes)
+    total = math.fsum(outcomes)
+    return dict(account_model_n=count, account_model_missing=len(rows)-count,
+                wins=wins, losses=sum(value < 0 for value in outcomes), flat=outcomes.count(0),
+                win_rate=100*wins/count if count else 0, max_loss_streak=maximum,
+                unit_total_r=total, unit_r_per_trade=total/count if count else 0,
+                account_return_pct=(equity-1)*100, account_max_drawdown_pct=drawdown*100)
+
+
 def get_stats(days: int = 7, since_ts: float = None,
               margin_pct: float = 3.0, leverage: float = 10.0) -> dict:
     """Aggregate stats with R-value, direction breakdown and recent streak.
@@ -1192,7 +1236,7 @@ def get_stats(days: int = 7, since_ts: float = None,
     with _conn() as c:
         rows = c.execute(
             "SELECT status, direction, opened_at, premium, realized_r, "
-            "entry_price, sl, size_mult FROM signals WHERE opened_at >= ? "
+            "entry_price, sl, size_mult, closed_at, rowid AS signal_key FROM signals WHERE opened_at >= ? "
             "ORDER BY opened_at, rowid",
             (cutoff,)
         ).fetchall()
@@ -1377,6 +1421,7 @@ def get_stats(days: int = 7, since_ts: float = None,
         "unit_r_per_trade": round(unit_r_per_trade, 3),
         "account_return_pct": round((equity - 1.0) * 100.0, 3),
         "account_max_drawdown_pct": round(account_max_dd * 100.0, 3),
+        "net_model": _net_model(closed_rows, model_margin_pct, model_leverage, _rt, time_mod.time()),
         "account_model_n":  account_model_n,
         "account_model_missing": account_model_missing,
         "account_margin_pct": model_margin_pct,
