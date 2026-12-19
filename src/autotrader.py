@@ -971,6 +971,19 @@ def _open_for_account_locked(
         ]))
         raise
     try:
+        from src.stop_budget_observer import stop_budget
+        if _sz_ok and _avg_px and same_risk_day:
+            audit = stop_budget(
+                risk_state, latest_balance, direction, _avg_px, _filled_sz, spec.get("ctVal"),
+                sl_px, latest_positions.get("count"), AUTOTRADE_MAX_DAILY_LOSS,
+                AUTOTRADE_MAX_DRAWDOWN)
+            if audit:
+                log.info("single entry stop audit v1 signal=%s inst=%s loss_bps=%.2f "
+                         "day_room_bps=%.2f peak_room_bps=%.2f day_hit=%s peak_hit=%s occupied=%d",
+                         sig["id"], inst_id, *audit)
+    except Exception:
+        log.warning("single entry stop audit unavailable for signal=%s", sig.get("id"))
+    try:
         from src.factor_exposure_observer import record as record_exposure
         record_exposure(intent_id, sig, inst_id, latest_positions, account_snapshot_at)
     except Exception:
