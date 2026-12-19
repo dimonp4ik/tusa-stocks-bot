@@ -2510,25 +2510,36 @@ def _at_reply_kb(chat_id: int, text: str, kb_rows: list):
         log.warning("_at_reply_kb failed (%s)", type(exc).__name__)
 
 
+def _at_margin_preview(balance: float, pct: float) -> str:
+    margin = balance * pct / 100
+    return f"маржа ${margin:.2f}, позиция ≈ ${margin * AUTOTRADE_LEVERAGE:.2f}"
+
+
 def _at_ask_size(chat_id: int, balance: float, resize: bool = False):
     """Ask for the percentage of the current balance used as margin."""
     prefix = "resize_" if resize else "size_"
     _at_onboarding[chat_id]["step"] = prefix + "percent"
+    examples = ""
+    if balance and math.isfinite(balance) and balance > 0:
+        examples = (f"💰 Последний известный баланс *${balance:.2f}*. Примеры при {AUTOTRADE_LEVERAGE}x\n"
+                    f"3% — {_at_margin_preview(balance, 3)}\n"
+                    f"5% — {_at_margin_preview(balance, 5)}\n\n")
     _reply(chat_id,
-           f"💰 Твой текущий баланс: *${balance:.2f}*.\n\n"
-           f"Какой *процент депозита* использовать как маржу в каждой сделке?\n"
-           f"Отправь число от *1 до 10* (например `3`).\n\n"
-           f"При 3% сейчас маржа составит *${balance * 0.03:.2f}*, "
-           f"а размер позиции с плечом 10x — примерно *${balance * 0.30:.2f}*.\n"
-           f"_Перед каждым новым входом бот заново считает этот процент от свежего баланса._")
+           examples + "Какой *процент депозита* использовать как маржу в каждой сделке?\n"
+           "Отправь число от *1 до 10*.\n\n"
+           "_Перед каждым входом бот пересчитает маржу по свежему балансу. "
+           "Объём позиции зависит от шага контракта._")
 
 
 def _at_show_menu(chat_id: int, u: dict, *, notice: str = ""):
     """Status panel for an onboarded (active or paused) autotrader."""
-    pct = float(u.get("size_value") or 0)
-    mode_str = f"{pct:g}% от текущего депозита" if 1 <= pct <= 10 else "не задан"
+    pct = float(u.get("size_value") or 0) if u.get("size_mode") == "percent" else 0
+    mode_str = f"{str(pct).removesuffix('.0')}% от текущего депозита" if 1 <= pct <= 10 else "не задан"
     bal = u.get("last_balance")
-    bal_str = f"${bal:.2f}" if bal is not None else "—"
+    balance_known = bal is not None and math.isfinite(bal) and bal >= 0
+    bal_str = f"${bal:.2f}" if balance_known else "—"
+    preview = (f"По последнему балансу {_at_margin_preview(bal, pct)}\n"
+               if balance_known and bal > 0 and 1 <= pct <= 10 else "")
     state = "🟢 включено" if u.get("active") else "⏸ выключено"
     from src.autotrade_risk_status import risk_status_text
     reset_version = None
@@ -2575,10 +2586,10 @@ def _at_show_menu(chat_id: int, u: dict, *, notice: str = ""):
     if notice:
         header += f"{notice}\n\n"
     _at_reply_kb(chat_id,
-                  header + f"Подключение: {state}\nМаржа каждой сделки: *{mode_str}*\n"
+                  header + f"Подключение: {state}\nМаржа каждой сделки: *{mode_str}*\n{preview}"
                   f"Закрытие на TP1: *{tp1_str}*\n"
                   f"Исполнение стратегии: {execution_line}\n\n{risk_line}\n\n"
-                  f"Баланс (посл. известный): {bal_str}\nПлечо: 10x, изолированная маржа"
+                  f"Баланс (посл. известный): {bal_str}\nПлечо: {AUTOTRADE_LEVERAGE}x, изолированная маржа"
                   f"{skip_line}\n\n{receipt_line}"
                   "_Обычный процент может округлиться до нуля. Режим «50% / минимум лот» "
                   "фиксирует допустимую часть; неделимую позицию — целиком на TP1. "
@@ -2686,7 +2697,7 @@ def _at_handle_text(chat_id: int, user_id: int, text_raw: str, message_id: int) 
             _reply(chat_id, "Процент должен быть от *1 до 10*. Попробуй ещё раз.")
             return True
         at_set_mode(user_id, "percent", pct)
-        _at_finish_size(chat_id, user_id, step, f"{pct:.0f}% от депозита")
+        _at_finish_size(chat_id, user_id, step, f"{str(pct).removesuffix('.0')}% от депозита")
         return True
 
     if step == "tp1pct":
