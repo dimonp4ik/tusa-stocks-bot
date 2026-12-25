@@ -65,7 +65,7 @@ from src.stock_xperp_native_shadow import (
 )
 from src.earnings_calendar import earnings_calendar_status, is_earnings_blackout, prefetch_earnings_calendar
 from src import samsung_earnings_calendar
-from src.stock_active_peers import active_peer_evidence, active_peer_hour_moves, long_breadth_evidence
+from src.stock_active_peers import exit_range_evidence, active_peer_evidence, active_peer_hour_moves, long_breadth_evidence
 from src.telegram_notifier import (
     send_signal, send_status, send_signal_update, send_morning_digest, send_weekly_digest,
     send_daily_prayer, send_commandments, send_evening_prayer, send_evening_ritual,
@@ -4688,6 +4688,7 @@ def _run_native_xperp_shadow_scan() -> None:
     for setup in setups:
         symbol = setup["symbol"]
         setup.update(peer_evidence.get(symbol, {}))
+        setup.update(exit_range_evidence(fetched.get(symbol), setup.get("signal_bar_ts")))
         if setup["direction"] == "LONG":
             setup.update(long_breadth_evidence(long_peer_moves, symbol))
         if symbol in active:

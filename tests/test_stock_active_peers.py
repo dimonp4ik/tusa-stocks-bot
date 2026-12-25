@@ -54,3 +54,24 @@ def test_long_breadth_excludes_the_signal_and_requires_twelve_other_peers():
     assert long_breadth_evidence(moves, "down0")["long_breadth_blocked"] == 0
     moves["down0"] = .001
     assert long_breadth_evidence(moves, "signal")["long_breadth_blocked"] == 0
+
+
+def test_exit_range_uses_only_aligned_closed_traded_bars():
+    import json
+    from src.stock_active_peers import exit_range_evidence
+    from src.decision_context import context_json
+    f = dict(time=list(range(0, 900*17, 900)), close=[100]*17, low=[99]*17,
+             high=[101]*17, volume=[1]*17, confirmed=[1]*17)
+    f["close"][0] = 90
+    at = f["time"][-1]
+    result = exit_range_evidence(f, at)
+    assert abs(result["exit_range16_fraction"] - (11/90 + 15*.02)/16) < 1e-12
+    assert json.loads(context_json(result))["decision_evidence"] == result
+    assert not exit_range_evidence(f, at-900)
+    assert not exit_range_evidence(None, at)
+    f["volume"][1:5] = [0]*4
+    assert exit_range_evidence(f, at)["exit_range16_active"] == 12
+    for field, value in (("confirmed", 0), ("volume", 0), ("high", float("nan")), ("low", 111)):
+        other = {k:list(v) for k,v in f.items()}
+        other[field][-1] = value
+        assert not exit_range_evidence(other, at)

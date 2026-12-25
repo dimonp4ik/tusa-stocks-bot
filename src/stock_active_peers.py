@@ -81,3 +81,35 @@ def active_peer_evidence(candles_by_symbol, signal_bar_ts):
             fields["active_peer_z"] = (move - center) / spread * (1 if move > 0 else -1)
         evidence[symbol] = fields
     return evidence
+
+
+def exit_range_evidence(frame, signal_bar_ts):
+    """Observe normalized true range for exit research. No change to trade lifetime."""
+    try:
+        if not signal_bar_ts or signal_bar_ts % 900:
+            return {}
+        times = frame["time"]
+        if list(times[-17:]) != [signal_bar_ts - i * 900 for i in range(16, -1, -1)]:
+            return {}
+        flags = frame.get("confirmed")
+        if flags is not None and (len(flags) != len(times) or any(x != 1 for x in flags[-17:])):
+            return {}
+        volume = frame.get("volume_contracts", frame.get("volume"))
+        close, low, high = (frame[k] for k in ("close", "low", "high"))
+        if any(len(series) != len(times) for series in (volume, close, low, high)):
+            return {}
+        ranges = []
+        for i in range(-16, 0):
+            previous, lo, hi, qty = map(float, (close[i-1], low[i], high[i], volume[i]))
+            if not all(map(math.isfinite, (previous, lo, hi, qty))) or min(previous, lo) <= 0 or hi < lo or qty < 0:
+                return {}
+            if qty > 0:
+                ranges.append((max(previous, hi) - min(previous, lo)) / previous)
+        if len(ranges) < 12:
+            return {}
+        value = fmean(ranges)
+        if not math.isfinite(value):
+            return {}
+        return dict(exit_range16_fraction=value, exit_range16_active=len(ranges))
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError, OverflowError):
+        return {}
