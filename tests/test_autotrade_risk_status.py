@@ -111,3 +111,16 @@ def test_manual_reset_keeps_original_reference_visible_after_new_peak():
     assert 'Баланс при сбросе $123.00, прежний максимум $130.00' in text
     del state['manual_reset_equity']
     assert 'Баланс при сбросе' not in risk_status_text(state, now=NOW)
+
+
+def test_paused_status_explains_strict_recovery_and_never_uses_stale_gap():
+    state = dict(paused=True, peak=130, equity=125.52, checked_at=NOW-1,
+                 recovery_status='below_recovery_threshold', recovery_equity_threshold=126.23)
+    text = risk_status_text(state, now=NOW)
+    assert 'минимум $126.24' in text and 'около $0.72' in text
+    assert 'Смена дня не снимает' in text
+    assert 'До этой суммы' not in risk_status_text(state, now=NOW+160)
+    assert 'До этой суммы' not in risk_status_text(dict(state, recovery_status='balance_unavailable'), now=NOW)
+    fractional = dict(state, equity=126.237, recovery_equity_threshold=126.238)
+    assert 'меньше цента' in risk_status_text(fractional, now=NOW)
+    assert 'минимум $126.24' in risk_status_text(fractional, now=NOW)

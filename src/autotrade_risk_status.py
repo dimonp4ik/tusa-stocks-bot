@@ -18,7 +18,7 @@ def risk_status_text(state, *, now, max_drawdown=None):
     day = datetime.fromtimestamp(now, timezone.utc).date().isoformat()
     if state.get('paused'):
         lines = ["⏸ Новые входы остановлены: лимит общей просадки.",
-                 "Входы возобновятся после 3 свежих проверок за минимум 2 минуты "
+                 "Автопауза снимется после 3 свежих проверок за минимум 2 минуты "
                  "в пределах прежнего лимита и без дневной паузы."]
         status=state.get('recovery_status')
         if status=='checking':
@@ -29,7 +29,20 @@ def risk_status_text(state, *, now, max_drawdown=None):
             lines.append('Свежий баланс пока недоступен; восстановление не подтверждено.')
         threshold=_positive(state.get('recovery_equity_threshold'))
         if threshold is not None:
-            lines.append(f'Для восстановления нужен баланс выше ${threshold:.2f} с запасом к лимиту.')
+            # The guard uses strict >. Display the first whole cent that clears it.
+            from decimal import Decimal
+            cents = int(Decimal(str(threshold)) * 100) + 1
+            minimum = Decimal(cents) / 100
+            lines.append(f'Для снятия паузы при балансе в центах нужно минимум ${minimum:.2f}.')
+            balance = _positive(state.get('equity'))
+            checked_at = _positive(state.get('checked_at'))
+            if (balance is not None and checked_at is not None and 0 <= now-checked_at <= 150
+                    and status == 'below_recovery_threshold' and balance <= threshold):
+                gap = minimum - Decimal(str(balance))
+                lines.append(f'До этой суммы по последней проверке около ${gap:.2f}.'
+                             if gap >= Decimal('0.01') else 'До этой суммы меньше цента.')
+        lines.append('Смена дня не снимает общую паузу. При неизменном балансе ниже порога '
+                     'она сохранится. Бумажные сделки баланс не меняют.')
     elif state.get('daily_paused') and state.get('day') == day:
         lines = ["⏸ Новые входы остановлены: дневной лимит потерь.",
                  "Дневная пауза действует до следующего дня UTC."]
